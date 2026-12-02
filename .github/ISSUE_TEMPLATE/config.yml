@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Problem with the command-line WinApps
+    url: https://github.com/winapps-org/winapps/issues
+    about: WinApps-Manager does its own set-up and does not call the WinApps scripts. Problems that also happen with the WinApps scripts on their own belong to WinApps.
+  - name: Security vulnerability
+    url: https://github.com/acebmxer/winapps_manager/security
+    about: Report privately through the Security tab, not as a public issue.

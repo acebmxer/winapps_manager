@@ -226,39 +226,63 @@ func (s *windowsSystem) SyncClock(unix int64) error {
 	return nil
 }
 
-// scanTimeout is how long the Start menu scan may take. A machine with a few
-// hundred shortcuts needs about ten seconds.
+// scanTimeout is how long the scan of the Start menu and the Store may take.
+// A machine with a few hundred shortcuts and packages needs about twenty seconds.
 const scanTimeout = 100 * time.Second
 
-// ScanApps runs scan_apps.ps1 and reads its answer: JSON, as UTF-8 text,
-// as base64 (so no code page can garble a name).
-func (s *windowsSystem) ScanApps() ([]RawApp, error) {
+// iconTimeout is how long drawing the icon of one program may take.
+const iconTimeout = 20 * time.Second
+
+// runScript runs a PowerShell script and returns what it printed. The script is
+// written to a file with a byte order mark, which makes PowerShell 5 read it as
+// UTF-8 (a name in any language survives). `env` is added to the environment.
+func runScript(script string, timeout time.Duration, env ...string) ([]byte, error) {
 	dir := filepath.Join(os.Getenv("ProgramData"), "WinApps-Manager")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	script, err := os.CreateTemp(dir, "scan-*.ps1")
+	file, err := os.CreateTemp(dir, "run-*.ps1")
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(script.Name())
-	// A byte order mark makes PowerShell 5 read the file as UTF-8.
-	if _, err := script.WriteString("\ufeff" + scanAppsScript); err != nil {
-		script.Close()
+	defer os.Remove(file.Name())
+	if _, err := file.WriteString("\ufeff" + script); err != nil {
+		file.Close()
 		return nil, err
 	}
-	if err := script.Close(); err != nil {
+	if err := file.Close(); err != nil {
 		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), scanTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.Name())
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file.Name())
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Env = append(os.Environ(), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("listing the apps failed: %v %s", err, bytes.TrimSpace(stderr.Bytes()))
+		return nil, fmt.Errorf("%v %s", err, bytes.TrimSpace(stderr.Bytes()))
 	}
-	return parseScan(stdout.Bytes())
+	return stdout.Bytes(), nil
+}
+
+// ScanApps runs the scan and reads its answer: JSON, as UTF-8 text, as base64
+// (so no code page can garble a name).
+func (s *windowsSystem) ScanApps() ([]RawApp, error) {
+	out, err := runScript(scanAppsScript, scanTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("listing the apps failed: %v", err)
+	}
+	return parseScan(out)
+}
+
+// FileIcon draws the icon of the program at path. The path goes to the script
+// in an environment variable, so it is never part of the script's text.
+func (s *windowsSystem) FileIcon(path string) ([]byte, error) {
+	out, err := runScript(fileIconFullScript, iconTimeout, "WAM_ICON_PATH="+path)
+	if err != nil {
+		return nil, fmt.Errorf("drawing the icon failed: %v", err)
+	}
+	return parseIcon(out)
 }

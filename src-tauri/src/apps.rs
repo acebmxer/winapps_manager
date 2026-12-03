@@ -1,7 +1,8 @@
-//! The Apps page: the list of Windows programs (asked of the guest service and
-//! kept on disk, so the page still works while Windows is off), which ones are
-//! favourites and how often each was opened, and opening one program in its own
-//! window with FreeRDP.
+//! The Apps page: the list of Windows programs and Store apps (asked of the
+//! guest service and kept on disk, so the page still works while Windows is
+//! off), the custom apps the person added, which ones are favourites and how
+//! often each was opened, and opening one program in its own window with
+//! FreeRDP.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,7 +14,7 @@ use tauri::AppHandle;
 
 use crate::live::{connection_arguments, password_for, saved, spawn_freerdp_status};
 use crate::machine::MachineConfig;
-use crate::settings::{config_dir, write_atomic};
+use crate::settings::{self, config_dir, write_atomic};
 use crate::{applog, checks, guest};
 
 /// The scan of the Start menu takes a few seconds on a machine with many programs.
@@ -24,6 +25,14 @@ const MAX_APPS: usize = 2000;
 
 const CACHE_FILE: &str = "apps.json";
 const STATE_FILE: &str = "apps-state.json";
+const CUSTOM_FILE: &str = "custom-apps.json";
+
+const MAX_CUSTOM_APPS: usize = 200;
+const MAX_NAME_CHARS: usize = 100;
+const MAX_PATH_CHARS: usize = 1000;
+const MAX_ARGS_CHARS: usize = 4000;
+/// Pictures a custom app may use, as their web-address type and what they start with.
+const ICON_TYPES: [&str; 5] = ["png", "jpeg", "gif", "webp", "svg+xml"];
 
 /// One program Windows can open in its own window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36,7 +45,8 @@ pub struct App {
     pub args: String,
     #[serde(default)]
     pub workdir: String,
-    /// Where it comes from: "windows" (the Start menu).
+    /// Where it comes from: "windows" (the Start menu), "store" (a Microsoft
+    /// Store app) or "custom" (added here).
     pub source: String,
     /// The icon as a `data:image/png;base64,...` address, when there is one.
     #[serde(default)]
@@ -90,22 +100,44 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     write_atomic(path, &serde_json::to_string(value).map_err(|e| e.to_string())?)
 }
 
-/// Changes to the state file are made one at a time, so two clicks cannot lose each other.
+/// Changes to the state and custom app files are made one at a time, so two
+/// clicks cannot lose each other.
 static STATE_LOCK: Mutex<()> = Mutex::new(());
+static CUSTOM_LOCK: Mutex<()> = Mutex::new(());
+
+/// Reads a file, lets `change` edit it (and say what it found), and writes it back.
+fn update_file<T: Serialize + serde::de::DeserializeOwned + Default, R>(
+    lock: &Mutex<()>,
+    path: &Path,
+    change: impl FnOnce(&mut T) -> Result<R, String>,
+) -> Result<R, String> {
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut value: T = read_json(path);
+    let result = change(&mut value)?;
+    write_json(path, &value)?;
+    Ok(result)
+}
 
 /// Reads the state, lets `change` edit it, and writes it back.
 fn update_state(dir: &Path, change: impl FnOnce(&mut State)) -> Result<(), String> {
-    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = dir.join(STATE_FILE);
-    let mut state: State = read_json(&path);
-    change(&mut state);
-    write_json(&path, &state)
+    update_file(&STATE_LOCK, &dir.join(STATE_FILE), |state| {
+        change(state);
+        Ok(())
+    })
 }
 
+fn update_custom<R>(dir: &Path, change: impl FnOnce(&mut Vec<App>) -> Result<R, String>) -> Result<R, String> {
+    update_file(&CUSTOM_LOCK, &dir.join(CUSTOM_FILE), change)
+}
+
+/// The apps read from Windows, then the custom ones.
 fn view(dir: &Path) -> AppsView {
     let cache: Cache = read_json(&dir.join(CACHE_FILE));
+    let custom: Vec<App> = read_json(&dir.join(CUSTOM_FILE));
     let state: State = read_json(&dir.join(STATE_FILE));
-    AppsView { apps: cache.apps, fetched_at: cache.fetched_at, favourites: state.favourites, usage: state.usage }
+    let mut apps = cache.apps;
+    apps.extend(custom);
+    AppsView { apps, fetched_at: cache.fetched_at, favourites: state.favourites, usage: state.usage }
 }
 
 // ---- The list from Windows ---------------------------------------------------
@@ -152,6 +184,10 @@ fn fetch_list(cfg: &MachineConfig) -> Result<Vec<App>, String> {
         if !valid_id(&app.id) || app.name.trim().is_empty() || app.path.trim().is_empty() {
             continue;
         }
+        // The guest says "store" or "windows"; "custom" is only ever made here.
+        if app.source != "store" {
+            app.source = "windows".to_string();
+        }
         app.icon = guest::bytes(cfg.guest_port, &cfg.guest_token, &format!("/icon?id={}", app.id))
             .ok()
             .flatten()
@@ -160,6 +196,136 @@ fn fetch_list(cfg: &MachineConfig) -> Result<Vec<App>, String> {
         apps.push(app);
     }
     Ok(apps)
+}
+
+// ---- Custom apps -----------------------------------------------------------------
+
+/// What the form for a custom app sends.
+#[derive(Debug, Deserialize)]
+pub struct CustomAppInput {
+    /// Set when an existing custom app is edited.
+    id: Option<String>,
+    name: String,
+    /// The program's path inside Windows.
+    path: String,
+    args: String,
+    /// A picture as a `data:image/...;base64,...` address, or none.
+    icon: Option<String>,
+}
+
+/// Whether `icon` is a picture this app made from a file (`icon_from_file`) or
+/// Windows: an allowed type, base64, and not larger than an icon may be.
+fn valid_icon(icon: &str) -> bool {
+    let Some(rest) = icon.strip_prefix("data:image/") else { return false };
+    let Some((kind, data)) = rest.split_once(";base64,") else { return false };
+    ICON_TYPES.contains(&kind)
+        && data.len() <= MAX_ICON_BYTES.div_ceil(3) * 4
+        && data.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
+fn clean_text(what: &str, value: &str, max: usize, required: bool) -> Result<String, String> {
+    let value = value.trim();
+    if required && value.is_empty() {
+        return Err(format!("Give the app a {what}"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("The {what} cannot hold a line break or other control character"));
+    }
+    if value.chars().count() > max {
+        return Err(format!("The {what} is longer than {max} characters"));
+    }
+    Ok(value.to_string())
+}
+
+/// The custom app the form describes, checked, with the id it is kept under.
+fn custom_app(input: CustomAppInput, id: String) -> Result<App, String> {
+    let icon = match input.icon {
+        Some(icon) if !valid_icon(&icon) => return Err("That picture cannot be used as an icon".to_string()),
+        other => other,
+    };
+    Ok(App {
+        id,
+        name: clean_text("name", &input.name, MAX_NAME_CHARS, true)?,
+        path: clean_text("program path", &input.path, MAX_PATH_CHARS, true)?,
+        args: clean_text("arguments", &input.args, MAX_ARGS_CHARS, false)?,
+        workdir: String::new(),
+        source: "custom".to_string(),
+        icon,
+    })
+}
+
+/// A new id: "c" and twelve hex digits, which no id from Windows (sixteen) can equal.
+fn new_custom_id() -> Result<String, String> {
+    Ok(format!("c{}", &crate::oem::new_token()?[..12]))
+}
+
+/// The type of a picture from its first bytes, as it goes in a web address.
+fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    if is_png(bytes) {
+        return Some("png");
+    }
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("gif");
+    }
+    if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
+    let head = head.trim_start_matches('\u{feff}').trim_start();
+    (head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg"))).then_some("svg+xml")
+}
+
+/// A picture file on this computer as an icon address.
+fn icon_from_file(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    if meta.len() > MAX_ICON_BYTES as u64 {
+        return Err(format!("That picture is larger than {} KB, which is too much for an icon", MAX_ICON_BYTES / 1024));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let kind = sniff_image(&bytes).ok_or("That file is not a PNG, JPEG, GIF, WebP or SVG picture")?;
+    Ok(format!("data:image/{kind};base64,{}", base64(&bytes)))
+}
+
+/// Text for the query part of a web address.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The icon of the program at `path` in Windows, drawn by the guest service; none
+/// when the file has no icon (or does not exist).
+fn windows_file_icon(cfg: &MachineConfig, path: &str) -> Result<Option<String>, String> {
+    if !guest::healthy(cfg.guest_port, &cfg.guest_token) {
+        return Err("Windows has to be running to read a program's icon".to_string());
+    }
+    let png = guest::bytes(cfg.guest_port, &cfg.guest_token, &format!("/icon/file?path={}", percent_encode(path)))?;
+    Ok(png.filter(|png| png.len() <= MAX_ICON_BYTES && is_png(png)).map(|png| format!("data:image/png;base64,{}", base64(&png))))
+}
+
+// ---- Scaling -------------------------------------------------------------------
+
+/// FreeRDP's argument for the size of the app windows. Nothing is sent at 100,
+/// so the default stays what it always was. `/scale-desktop` sizes Store apps
+/// too; `/scale-device` (the three sizes Store apps have) changed nothing in a
+/// RemoteApp window when tried against Windows 11.
+fn scaling_arguments(percent: u32) -> String {
+    if percent == 100 {
+        return String::new();
+    }
+    format!("/scale-desktop:{percent}\n")
 }
 
 // ---- Opening a program ---------------------------------------------------------
@@ -360,18 +526,98 @@ pub async fn app_set_favourite(app: AppHandle, id: String, favourite: bool) -> R
     .map_err(|e| e.to_string())?
 }
 
+/// Adds a custom app, or changes one (when the form carries its id). Returns
+/// its name and the page's list again.
+fn save_custom(dir: &Path, input: CustomAppInput) -> Result<(String, AppsView), String> {
+    let editing = input.id.clone();
+    let name = update_custom(dir, |list| {
+        let id = match editing {
+            Some(id) => {
+                if !list.iter().any(|a| a.id == id) {
+                    return Err("That custom app is gone. Close this and add it again.".to_string());
+                }
+                id
+            }
+            None if list.len() >= MAX_CUSTOM_APPS => return Err(format!("There can be {MAX_CUSTOM_APPS} custom apps at most")),
+            None => new_custom_id()?,
+        };
+        let made = custom_app(input, id)?;
+        let name = made.name.clone();
+        match list.iter_mut().find(|a| a.id == made.id) {
+            Some(slot) => *slot = made,
+            None => list.push(made),
+        }
+        Ok(name)
+    })?;
+    Ok((name, view(dir)))
+}
+
+/// Takes a custom app away, with its star and its count.
+fn remove_custom(dir: &Path, id: &str) -> Result<(String, AppsView), String> {
+    let name = update_custom(dir, |list| {
+        let at = list.iter().position(|a| a.id == id).ok_or("That is not a custom app, so it cannot be removed here")?;
+        Ok(list.remove(at).name)
+    })?;
+    update_state(dir, |state| {
+        state.favourites.retain(|f| f != id);
+        state.usage.remove(id);
+    })?;
+    Ok((name, view(dir)))
+}
+
+/// Adds a custom app, or changes one. Returns the page's list again.
+#[tauri::command]
+pub async fn custom_app_save(app: AppHandle, input: CustomAppInput) -> Result<AppsView, String> {
+    let dir = config_dir(&app)?;
+    let result = tauri::async_runtime::spawn_blocking(move || save_custom(&dir, input)).await.map_err(|e| e.to_string())?;
+    match result {
+        Ok((name, v)) => {
+            applog::record(&app, &format!("Saved the custom app {name}"));
+            Ok(v)
+        }
+        Err(e) => {
+            applog::record(&app, &format!("Could not save a custom app: {e}"));
+            Err(e)
+        }
+    }
+}
+
+/// Takes a custom app away, with its star and its count.
+#[tauri::command]
+pub async fn custom_app_remove(app: AppHandle, id: String) -> Result<AppsView, String> {
+    let dir = config_dir(&app)?;
+    let (name, v) = tauri::async_runtime::spawn_blocking(move || remove_custom(&dir, &id)).await.map_err(|e| e.to_string())??;
+    applog::record(&app, &format!("Removed the custom app {name}"));
+    Ok(v)
+}
+
+/// A picture file from this computer, as an icon address.
+#[tauri::command]
+pub async fn app_icon_from_file(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || icon_from_file(Path::new(&path))).await.map_err(|e| e.to_string())?
+}
+
+/// The icon of a program inside Windows, which has to be running. None when the
+/// file has no icon.
+#[tauri::command]
+pub async fn app_icon_from_windows(app: AppHandle, path: String) -> Result<Option<String>, String> {
+    let cfg = saved(&app)?;
+    tauri::async_runtime::spawn_blocking(move || windows_file_icon(&cfg, path.trim())).await.map_err(|e| e.to_string())?
+}
+
 /// Opens one app in its own window, and counts it.
 #[tauri::command]
 pub async fn app_launch(app: AppHandle, id: String) -> Result<(), String> {
     let cfg = saved(&app)?;
     let dir = config_dir(&app)?;
+    let scale = settings::get_settings(app.clone()).app_scale;
     let result = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         move || {
-            let cache: Cache = read_json(&dir.join(CACHE_FILE));
-            let found = cache.apps.into_iter().find(|a| a.id == id).ok_or("That app is not in the list any more. Refresh the list.")?;
+            let found =
+                view(&dir).apps.into_iter().find(|a| a.id == id).ok_or("That app is not in the list any more. Refresh the list.")?;
             let launcher = checks::find_freerdp()?;
-            let text = app_arguments(&cfg, &password_for(&cfg)?, &found)?;
+            let text = app_arguments(&cfg, &password_for(&cfg)?, &found)? + &scaling_arguments(scale);
             open_window(&launcher, &text, &found.name, OPEN_WAIT, move |message| applog::record(&app, message))?;
             update_state(&dir, |state| {
                 let usage = state.usage.entry(found.id.clone()).or_default();
@@ -398,6 +644,7 @@ pub async fn app_launch(app: AppHandle, id: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
 
     fn cfg() -> MachineConfig {
         MachineConfig { username: "nick".into(), rdp_port: 47400, ..MachineConfig::default_for("/x") }
@@ -635,10 +882,14 @@ mod tests {
                 let n = conn.read(&mut buf).unwrap();
                 let request = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let (head, body): (&str, Vec<u8>) = if request.starts_with("GET /apps?refresh=1 ") {
-                    let list = r#"{"apps":[{"id":"aa11","name":"Notepad","path":"C:\\n.exe","args":"","workdir":"","source":"windows"},{"id":"../x","name":"Evil","path":"C:\\e.exe","args":"","workdir":"","source":"windows"},{"id":"bb22","name":"","path":"C:\\e.exe","args":"","workdir":"","source":"windows"},{"id":"cc33","name":"NoIcon","path":"C:\\c.exe","args":"","workdir":"","source":"windows"}]}"#;
+                    let list = r#"{"apps":[{"id":"aa11","name":"Notepad","path":"C:\\n.exe","args":"","workdir":"","source":"custom"},{"id":"../x","name":"Evil","path":"C:\\e.exe","args":"","workdir":"","source":"windows"},{"id":"bb22","name":"","path":"C:\\e.exe","args":"","workdir":"","source":"windows"},{"id":"cc33","name":"NoIcon","path":"C:\\c.exe","args":"","workdir":"","source":"store"}]}"#;
                     ("200 OK", list.as_bytes().to_vec())
                 } else if request.starts_with("GET /icon?id=aa11 ") && icons {
                     ("200 OK", b"\x89PNG\r\n\x1a\nxyz".to_vec())
+                } else if request.starts_with("GET /health ") {
+                    ("200 OK", br#"{"status":"ok"}"#.to_vec())
+                } else if request.starts_with("GET /icon/file?path=C%3A%5CProgram%20Files%5Capp.exe ") && icons {
+                    ("200 OK", b"\x89PNG\r\n\x1a\nfile".to_vec())
                 } else {
                     ("404 Not Found", b"{}".to_vec())
                 };
@@ -657,11 +908,213 @@ mod tests {
         assert_eq!(names, ["Notepad", "NoIcon"], "a bad id and an empty name are dropped");
         assert_eq!(apps[0].icon.as_deref(), Some("data:image/png;base64,iVBORw0KGgp4eXo="));
         assert_eq!(apps[1].icon, None, "an app without an icon is still listed");
+        let sources: Vec<_> = apps.iter().map(|a| a.source.as_str()).collect();
+        assert_eq!(sources, ["windows", "store"], "only Store apps keep their source; \"custom\" is never from Windows");
     }
 
     #[test]
     fn a_picture_that_is_not_a_png_is_not_an_icon() {
         assert!(is_png(b"\x89PNG\r\n\x1a\nrest") && !is_png(b"<html>") && !is_png(b""));
+    }
+
+    fn input(name: &str, path: &str, args: &str) -> CustomAppInput {
+        CustomAppInput { id: None, name: name.into(), path: path.into(), args: args.into(), icon: None }
+    }
+
+    #[test]
+    fn a_custom_app_is_checked_and_trimmed() {
+        let made = custom_app(input("  My Tool ", r"  C:\Tools\tool.exe ", " --fast "), "cabc".into()).unwrap();
+        assert_eq!((made.name.as_str(), made.path.as_str(), made.args.as_str()), ("My Tool", r"C:\Tools\tool.exe", "--fast"));
+        assert_eq!((made.id.as_str(), made.source.as_str(), made.workdir.as_str()), ("cabc", "custom", ""));
+        assert!(custom_app(input("A", r"C:\a.exe", ""), "c".into()).is_ok(), "arguments are optional");
+        for (case, bad) in [
+            ("no name", input("  ", r"C:\a.exe", "")),
+            ("no path", input("A", " ", "")),
+            ("line break in the name", input("A\nB", r"C:\a.exe", "")),
+            ("line break in the path", input("A", "C:\\a\r.exe", "")),
+            ("control character in the arguments", input("A", r"C:\a.exe", "x\0y")),
+            ("long name", input(&"n".repeat(MAX_NAME_CHARS + 1), r"C:\a.exe", "")),
+            ("long path", input("A", &"p".repeat(MAX_PATH_CHARS + 1), "")),
+            ("long arguments", input("A", r"C:\a.exe", &"a".repeat(MAX_ARGS_CHARS + 1))),
+        ] {
+            assert!(custom_app(bad, "c".into()).is_err(), "{case}");
+        }
+        assert!(custom_app(input(&"n".repeat(MAX_NAME_CHARS), r"C:\a.exe", ""), "c".into()).is_ok());
+    }
+
+    #[test]
+    fn only_a_real_picture_address_is_an_icon() {
+        for good in [
+            "data:image/png;base64,iVBORw0KGgo=",
+            "data:image/jpeg;base64,/9j/4AAQ",
+            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+            "data:image/webp;base64,AAAA",
+            "data:image/gif;base64,R0lG",
+        ] {
+            assert!(valid_icon(good), "{good}");
+        }
+        let too_big = format!("data:image/png;base64,{}", "A".repeat(MAX_ICON_BYTES.div_ceil(3) * 4 + 1));
+        for bad in [
+            "",
+            "https://example.com/x.png",
+            "javascript:alert(1)",
+            "data:text/html;base64,PGI+",
+            "data:image/png,rawtext",
+            "data:image/png;base64,AA\" onerror=\"x",
+            "data:image/png;base64,AA AA",
+            "data:image/bmp;base64,AAAA",
+            too_big.as_str(),
+        ] {
+            assert!(!valid_icon(bad), "{bad}");
+        }
+        let mut with_icon = input("A", r"C:\a.exe", "");
+        with_icon.icon = Some("javascript:alert(1)".into());
+        assert!(custom_app(with_icon, "c".into()).unwrap_err().contains("picture"));
+        let mut ok = input("A", r"C:\a.exe", "");
+        ok.icon = Some("data:image/png;base64,AAAA".into());
+        assert_eq!(custom_app(ok, "c".into()).unwrap().icon.as_deref(), Some("data:image/png;base64,AAAA"));
+    }
+
+    #[test]
+    fn custom_apps_are_added_edited_listed_and_removed() {
+        let dir = temp_dir("custom");
+        write_json(&dir.join(CACHE_FILE), &Cache { fetched_at: 5, apps: vec![app("Notepad", r"C:\n.exe", "", "")] }).unwrap();
+
+        let (name, v) = save_custom(&dir, input("My Tool", r"C:\Tools\tool.exe", "--fast")).unwrap();
+        assert_eq!(name, "My Tool");
+        assert_eq!(v.apps.len(), 2);
+        assert_eq!(v.apps[0].source, "windows", "the apps from Windows come first");
+        let mine = v.apps[1].clone();
+        assert!(mine.id.starts_with('c') && mine.id.len() == 13 && valid_id(&mine.id), "{}", mine.id);
+        assert_eq!(mine.source, "custom");
+
+        // Editing keeps the id and the favourite star.
+        update_state(&dir, |s| {
+            s.favourites.push(mine.id.clone());
+            s.usage.insert(mine.id.clone(), Usage { count: 3, last: 9 });
+        })
+        .unwrap();
+        let mut edit = input("My Tool 2", r"C:\Tools\tool2.exe", "");
+        edit.id = Some(mine.id.clone());
+        let (_, v) = save_custom(&dir, edit).unwrap();
+        assert_eq!((v.apps.len(), v.apps[1].id.as_str(), v.apps[1].name.as_str()), (2, mine.id.as_str(), "My Tool 2"));
+        assert_eq!(v.favourites, vec![mine.id.clone()]);
+
+        // An id that is not there cannot be edited into existence, and a failed save changes nothing.
+        let mut ghost = input("Ghost", r"C:\g.exe", "");
+        ghost.id = Some("cdeadbeef000".into());
+        assert!(save_custom(&dir, ghost).unwrap_err().contains("gone"));
+        assert!(save_custom(&dir, input("", r"C:\g.exe", "")).is_err());
+        assert_eq!(view(&dir).apps.len(), 2);
+
+        // Removing takes the star and the count too; an app from Windows cannot be removed.
+        assert!(remove_custom(&dir, &v.apps[0].id).unwrap_err().contains("not a custom app"));
+        let (name, v) = remove_custom(&dir, &mine.id).unwrap();
+        assert_eq!((name.as_str(), v.apps.len()), ("My Tool 2", 1));
+        assert!(v.favourites.is_empty() && v.usage.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_custom_app_is_refused_past_the_limit() {
+        let dir = temp_dir("limit");
+        let many: Vec<App> = (0..MAX_CUSTOM_APPS).map(|i| App { id: format!("c{i:012}"), ..app("X", r"C:\x.exe", "", "") }).collect();
+        write_json(&dir.join(CUSTOM_FILE), &many).unwrap();
+        assert!(save_custom(&dir, input("One more", r"C:\x.exe", "")).unwrap_err().contains("at most"));
+        let mut edit = input("Renamed", r"C:\x.exe", "");
+        edit.id = Some(many[0].id.clone());
+        assert!(save_custom(&dir, edit).is_ok(), "editing is not adding");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_launched_custom_app_opens_like_any_other() {
+        let mut a = app("My Tool", r"C:\Tools\tool.exe", "--fast", "");
+        a.source = "custom".into();
+        let text = app_arguments(&cfg(), "pw", &a).unwrap();
+        assert!(lines(&text).contains(&r"/app:name:My Tool,program:C:\Tools\tool.exe,cmd:--fast"), "{text}");
+    }
+
+    #[test]
+    fn a_store_app_opens_through_explorer() {
+        let store = app("Calculator", r"C:\Windows\explorer.exe", r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "");
+        let text = app_arguments(&cfg(), "pw", &store).unwrap();
+        assert!(
+            lines(&text).contains(
+                &r"/app:name:Calculator,program:C:\Windows\explorer.exe,cmd:shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn pictures_are_told_apart_by_their_first_bytes() {
+        assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\nrest"), Some("png"));
+        assert_eq!(sniff_image(&[0xff, 0xd8, 0xff, 0xe0, 0]), Some("jpeg"));
+        assert_eq!(sniff_image(b"GIF89a.."), Some("gif"));
+        assert_eq!(sniff_image(b"GIF87a.."), Some("gif"));
+        assert_eq!(sniff_image(b"RIFF\x10\0\0\0WEBPVP8 "), Some("webp"));
+        assert_eq!(sniff_image(b"<svg xmlns='http://www.w3.org/2000/svg'/>"), Some("svg+xml"));
+        assert_eq!(sniff_image("\u{feff}  <?xml version='1.0'?>\n<svg/>".as_bytes()), Some("svg+xml"));
+        for not in [&b""[..], b"<html><svg>", b"<?xml version='1.0'?><note/>", b"RIFF\0\0\0\0WAVEfmt ", b"MZ\x90\0", b"GIF"] {
+            assert_eq!(sniff_image(not), None, "{not:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_file_becomes_an_icon_address() {
+        let dir = temp_dir("icon");
+        let png = dir.join("a.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nxyz").unwrap();
+        let icon = icon_from_file(&png).unwrap();
+        assert_eq!(icon, "data:image/png;base64,iVBORw0KGgp4eXo=");
+        assert!(valid_icon(&icon));
+
+        let svg = dir.join("a.svg");
+        std::fs::write(&svg, "<svg/>").unwrap();
+        assert!(icon_from_file(&svg).unwrap().starts_with("data:image/svg+xml;base64,"));
+
+        let text = dir.join("a.txt");
+        std::fs::write(&text, "hello").unwrap();
+        assert!(icon_from_file(&text).unwrap_err().contains("not a PNG"));
+        let big = dir.join("big.png");
+        std::fs::write(&big, [vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10], vec![0; MAX_ICON_BYTES]].concat()).unwrap();
+        assert!(icon_from_file(&big).unwrap_err().contains("larger than"));
+        assert!(icon_from_file(&dir).unwrap_err().contains("not a file"));
+        assert!(icon_from_file(&dir.join("missing.png")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn text_goes_into_a_web_address_safely() {
+        assert_eq!(percent_encode(r"C:\Program Files\app.exe"), "C%3A%5CProgram%20Files%5Capp.exe");
+        assert_eq!(percent_encode("a&b=c#d?e/f%g"), "a%26b%3Dc%23d%3Fe%2Ff%25g");
+        assert_eq!(percent_encode("Größe"), "Gr%C3%B6%C3%9Fe");
+        assert_eq!(percent_encode("a-b_c.d~e"), "a-b_c.d~e");
+    }
+
+    #[test]
+    fn the_icon_of_a_program_in_windows_is_asked_by_path() {
+        let port = fake_guest(true);
+        let cfg = MachineConfig { guest_port: port, ..cfg() };
+        assert_eq!(
+            windows_file_icon(&cfg, r"C:\Program Files\app.exe").unwrap().as_deref(),
+            Some("data:image/png;base64,iVBORw0KGgpmaWxl")
+        );
+        let none = windows_file_icon(&cfg, r"C:\other.exe");
+        assert_eq!(none, Ok(None), "a file without an icon is not an error");
+        let down = MachineConfig { guest_port: TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port(), ..cfg };
+        assert!(windows_file_icon(&down, r"C:\x.exe").unwrap_err().contains("running"));
+    }
+
+    #[test]
+    fn app_scaling_sends_nothing_at_one_hundred_and_the_percentage_otherwise() {
+        assert_eq!(scaling_arguments(100), "");
+        assert_eq!(scaling_arguments(150), "/scale-desktop:150\n");
+        assert_eq!(scaling_arguments(500), "/scale-desktop:500\n");
+        // One more FreeRDP argument on its own line, after the others.
+        let text = app_arguments(&cfg(), "pw", &app("X", r"C:\x.exe", "", "")).unwrap() + &scaling_arguments(150);
+        assert!(text.ends_with("+auto-reconnect\n/scale-desktop:150\n"), "{text}");
     }
 
     /// A pretend FreeRDP: reads its arguments, says `say` on its error output, and ends with `code`

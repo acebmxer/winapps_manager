@@ -1,49 +1,7 @@
 # Lists the programs in the Start menu (for every user of this machine) and
 # draws each one's icon. Prints one line: the answer as JSON, in UTF-8, as
 # base64, so no language or code page can garble a name.
-$ErrorActionPreference = 'SilentlyContinue'
-Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class WamIcons {
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern uint PrivateExtractIcons(string file, int index, int cx, int cy, IntPtr[] icons, uint[] ids, uint count, uint flags);
-    [DllImport("user32.dll")]
-    public static extern bool DestroyIcon(IntPtr icon);
-}
-'@
-
-# A 64 by 64 PNG of the icon in $file at $index, or $null.
-function Get-IconFromFile($file, $index) {
-    $path = [Environment]::ExpandEnvironmentVariables($file).Trim('"')
-    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
-    $handles = New-Object IntPtr[] 1
-    $ids = New-Object uint32[] 1
-    $count = [WamIcons]::PrivateExtractIcons($path, $index, 64, 64, $handles, $ids, 1, 0)
-    if ($count -lt 1 -or $handles[0] -eq [IntPtr]::Zero) { return $null }
-    try {
-        $bitmap = [System.Drawing.Icon]::FromHandle($handles[0]).ToBitmap()
-        $stream = New-Object System.IO.MemoryStream
-        $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
-        return [Convert]::ToBase64String($stream.ToArray())
-    } finally {
-        [void][WamIcons]::DestroyIcon($handles[0])
-    }
-}
-
-# The shortcut's own icon first, then the program's.
-function Get-AppIcon($iconLocation, $target) {
-    if ($iconLocation) {
-        $comma = $iconLocation.LastIndexOf(',')
-        $index = 0
-        $file = $iconLocation
-        if ($comma -ge 0 -and [int]::TryParse($iconLocation.Substring($comma + 1), [ref]$index)) { $file = $iconLocation.Substring(0, $comma) }
-        $png = Get-IconFromFile $file $index
-        if ($png) { return $png }
-    }
-    return Get-IconFromFile $target 0
-}
+# Needs icons.ps1 and store_apps.ps1 in front of it (see apps.go).
 
 # The people who have signed in to this machine, the most recent first.
 $people = @(Get-ChildItem -LiteralPath (Split-Path $env:PUBLIC) -Directory |
@@ -88,9 +46,14 @@ $found = foreach ($place in $places) {
             args    = $link.Arguments
             workdir = [Environment]::ExpandEnvironmentVariables($link.WorkingDirectory)
             icon    = Get-AppIcon ([Environment]::ExpandEnvironmentVariables($link.IconLocation)) $target
+            source  = 'windows'
         }
     }
 }
 Use-Profile $null
-$json = ConvertTo-Json -InputObject @($found) -Compress -Depth 3
+
+# The apps from the Store. Failing here must not lose the Start menu's.
+$store = @()
+try { $store = @(Get-StoreApps) } catch { }
+$json = ConvertTo-Json -InputObject (@($found) + $store) -Compress -Depth 3
 [Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)))

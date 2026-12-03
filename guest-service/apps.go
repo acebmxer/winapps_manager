@@ -13,18 +13,36 @@ import (
 	"strings"
 )
 
-// scanAppsScript lists the programs in the Start menu, with their icons. It
-// runs inside Windows (see system_windows.go).
+// The scripts that run inside Windows (see system_windows.go). icons.ps1 draws
+// icons and goes in front of the others; store_apps.ps1 lists the Store apps.
 //
-//go:embed scan_apps.ps1
-var scanAppsScript string
+//go:embed icons.ps1
+var iconsScript string
 
-// RawApp is one Start menu shortcut as the scan found it.
+//go:embed store_apps.ps1
+var storeAppsScript string
+
+//go:embed scan_apps.ps1
+var startMenuScript string
+
+//go:embed file_icon.ps1
+var fileIconScript string
+
+// scanAppsScript lists the programs in the Start menu and the Store apps, with
+// their icons.
+var scanAppsScript = iconsScript + "\n" + storeAppsScript + "\n" + startMenuScript
+
+// fileIconFullScript draws the icon of one program.
+var fileIconFullScript = iconsScript + "\n" + fileIconScript
+
+// RawApp is one Start menu shortcut or Store app as the scan found it.
 type RawApp struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
 	Args    string `json:"args"`
 	WorkDir string `json:"workdir"`
+	// Source is "store" for a Store app; anything else is a Start menu shortcut.
+	Source string `json:"source"`
 	// Icon is a PNG picture, or empty when the program has none.
 	Icon []byte `json:"icon"`
 }
@@ -37,7 +55,8 @@ type App struct {
 	Path    string `json:"path"`
 	Args    string `json:"args"`
 	WorkDir string `json:"workdir"`
-	// Source says where the app comes from: "windows" for the Start menu.
+	// Source says where the app comes from: "windows" for the Start menu,
+	// "store" for the Microsoft Store.
 	Source string `json:"source"`
 }
 
@@ -54,15 +73,27 @@ func isUninstaller(name, path string) bool {
 	return strings.Contains(strings.ToLower(name), "uninstall") || strings.HasPrefix(file, "unins")
 }
 
+// sourceOf is where a scanned app comes from: "store" or "windows".
+func sourceOf(f RawApp) string {
+	if f.Source == "store" {
+		return "store"
+	}
+	return "windows"
+}
+
 // cleanApps turns what a scan found into the list the host gets: no
-// uninstallers, one entry for each name (the first shortcut found), sorted by
-// name, each with an ID. Icons are returned by ID.
+// uninstallers, one entry for each name (the first shortcut found; a Start menu
+// shortcut before a Store app), sorted by name, each with an ID. Icons are
+// returned by ID.
 func cleanApps(found []RawApp) ([]App, map[string][]byte) {
 	sorted := append([]RawApp(nil), found...)
 	sort.SliceStable(sorted, func(i, j int) bool {
 		a, b := strings.ToLower(sorted[i].Name), strings.ToLower(sorted[j].Name)
 		if a != b {
 			return a < b
+		}
+		if si, sj := sourceOf(sorted[i]), sourceOf(sorted[j]); si != sj {
+			return si == "windows"
 		}
 		return strings.ToLower(sorted[i].Path) < strings.ToLower(sorted[j].Path)
 	})
@@ -79,7 +110,7 @@ func cleanApps(found []RawApp) ([]App, map[string][]byte) {
 			continue
 		}
 		seen[id] = true
-		apps = append(apps, App{ID: id, Name: name, Path: f.Path, Args: f.Args, WorkDir: f.WorkDir, Source: "windows"})
+		apps = append(apps, App{ID: id, Name: name, Path: f.Path, Args: f.Args, WorkDir: f.WorkDir, Source: sourceOf(f)})
 		if len(f.Icon) > 0 {
 			icons[id] = f.Icon
 		}
@@ -98,4 +129,18 @@ func parseScan(out []byte) ([]RawApp, error) {
 		return nil, fmt.Errorf("the app list was not readable: %v", err)
 	}
 	return found, nil
+}
+
+// parseIcon reads what file_icon.ps1 printed: a PNG as base64, or nothing when
+// the file has no icon (then there are no bytes and no error).
+func parseIcon(out []byte) ([]byte, error) {
+	text := bytes.TrimSpace(out)
+	if len(text) == 0 {
+		return nil, nil
+	}
+	png, err := base64.StdEncoding.DecodeString(string(text))
+	if err != nil {
+		return nil, errors.New("the icon was not readable")
+	}
+	return png, nil
 }

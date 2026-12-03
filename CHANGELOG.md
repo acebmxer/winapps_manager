@@ -12,15 +12,24 @@ release is cut.
 
 ### Added
 
-- Apps page: the programs in Windows' Start menu, with their icons, each
+- Custom apps: "Add an app" on the Apps page opens any program in Windows by
+  its path, with optional arguments and an icon (a picture from your computer,
+  or the program's own icon read from Windows). Right-click a custom app to
+  edit or remove it, and any app to "Make a custom app from this", which is
+  how a Start menu program gets other arguments. Custom apps are kept on this
+  computer, sit in the same list and filters as the others, and can be
+  starred and counted like them.
+- Settings → Display → Application scaling: how large app windows are drawn,
+  from 100% to 500%, for desktop programs and Store apps alike.
+- Apps page: the programs in Windows' Start menu and the apps from the
+  Microsoft Store (Calculator, Photos and the like), with their icons, each
   opening in its own window on your desktop. Search as you type (Enter opens
   the highlighted app, the arrow keys move between apps), pin favourites with
   the star or the right-click menu, see the apps you opened last, and sort by
   how often you open them or by name; the page shows the apps as a grid or a
   list. The list is read from Windows when the machine first runs and with
   Refresh, and is kept, so it shows while Windows is off. Opening an app
-  while Windows is not running says so and offers to start it. Apps from the
-  Store are not listed yet.
+  while Windows is not running says so and offers to start it.
 - Windows is set up so apps can open: it no longer signs in by itself at its
   own screen. With that on, opening an app made Windows ask "Another user is
   signed in. Do you want to sign in anyway?", which nothing could answer, and

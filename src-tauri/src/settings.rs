@@ -13,15 +13,25 @@ pub struct Settings {
     /// "system" follows the desktop's light or dark setting.
     #[serde(default = "default_theme")]
     theme: String,
+    /// How large app windows are drawn, in percent of normal.
+    #[serde(default = "default_app_scale")]
+    pub(crate) app_scale: u32,
 }
+
+/// Application scaling can be anything FreeRDP takes for `/scale-desktop`.
+const APP_SCALES: std::ops::RangeInclusive<u32> = 100..=500;
 
 fn default_theme() -> String {
     "system".to_string()
 }
 
+fn default_app_scale() -> u32 {
+    100
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: default_theme() }
+        Settings { theme: default_theme(), app_scale: default_app_scale() }
     }
 }
 
@@ -29,6 +39,9 @@ impl Settings {
     fn validate(&self) -> Result<(), String> {
         if !THEMES.contains(&self.theme.as_str()) {
             return Err(format!("Unknown theme: {}", self.theme));
+        }
+        if !APP_SCALES.contains(&self.app_scale) {
+            return Err(format!("Application scaling has to be between {} and {} percent", APP_SCALES.start(), APP_SCALES.end()));
         }
         Ok(())
     }
@@ -96,14 +109,28 @@ mod tests {
     #[test]
     fn accepts_known_themes() {
         for theme in THEMES {
-            assert!(Settings { theme: theme.into() }.validate().is_ok(), "{theme}");
+            assert!(Settings { theme: theme.into(), ..Settings::default() }.validate().is_ok(), "{theme}");
         }
     }
 
     #[test]
     fn rejects_unknown_theme() {
-        assert!(Settings { theme: "blue".into() }.validate().is_err());
-        assert!(Settings { theme: String::new() }.validate().is_err());
+        assert!(Settings { theme: "blue".into(), ..Settings::default() }.validate().is_err());
+        assert!(Settings { theme: String::new(), ..Settings::default() }.validate().is_err());
+    }
+
+    #[test]
+    fn application_scaling_is_a_percentage_freerdp_takes() {
+        for good in [100, 140, 175, 500] {
+            assert!(Settings { app_scale: good, ..Settings::default() }.validate().is_ok(), "{good}");
+        }
+        for bad in [0, 99, 501, 10_000] {
+            assert!(Settings { app_scale: bad, ..Settings::default() }.validate().is_err(), "{bad}");
+        }
+        assert_eq!(Settings::default().app_scale, 100);
+        assert_eq!(parse(r#"{"theme": "dark"}"#).app_scale, 100, "a file from before this setting");
+        assert_eq!(parse(r#"{"app_scale": 150}"#).app_scale, 150);
+        assert_eq!(parse(r#"{"app_scale": 50}"#), Settings::default(), "a value out of range is not kept");
     }
 
     #[test]
@@ -116,13 +143,13 @@ mod tests {
 
     #[test]
     fn saved_file_loads_back() {
-        let s = Settings { theme: "dark".into() };
+        let s = Settings { theme: "dark".into(), app_scale: 150 };
         assert_eq!(parse(&serde_json::to_string_pretty(&s).unwrap()), s);
     }
 
     #[test]
     fn unknown_keys_are_ignored() {
-        assert_eq!(parse(r#"{"theme": "light", "later": 1}"#), Settings { theme: "light".into() });
+        assert_eq!(parse(r#"{"theme": "light", "later": 1}"#), Settings { theme: "light".into(), ..Settings::default() });
     }
 
     #[test]

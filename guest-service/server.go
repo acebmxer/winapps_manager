@@ -34,8 +34,11 @@ type System interface {
 	WindowsInfo() (WindowsInfo, error)
 	// SyncClock sets Windows' clock to the given moment (seconds since 1970, UTC).
 	SyncClock(unix int64) error
-	// ScanApps lists the programs in the Start menu, with their icons.
+	// ScanApps lists the programs in the Start menu and the Store apps, with their icons.
 	ScanApps() ([]RawApp, error)
+	// FileIcon draws the icon of the program at a path (a PNG), or returns
+	// nothing when the file has none.
+	FileIcon(path string) ([]byte, error)
 }
 
 // Server answers the app on the host. Every route needs the token.
@@ -50,6 +53,9 @@ type Server struct {
 	scanned bool
 	apps    []App
 	icons   map[string][]byte
+
+	// Drawing an icon starts PowerShell: one at a time.
+	fileIconMu sync.Mutex
 }
 
 func NewServer(token, version string, system System) *Server {
@@ -67,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /time/sync", s.timeSync)
 	mux.HandleFunc("GET /apps", s.appsRoute)
 	mux.HandleFunc("GET /icon", s.icon)
+	mux.HandleFunc("GET /icon/file", s.fileIcon)
 	return s.authenticated(mux)
 }
 
@@ -191,6 +198,31 @@ func (s *Server) icon(w http.ResponseWriter, r *http.Request) {
 	s.appsMu.Unlock()
 	if len(png) == 0 {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no icon for that app"})
+		return
+	}
+	writeBody(w, http.StatusOK, "image/png", png)
+}
+
+// maxPathLength is far above any path Windows accepts.
+const maxPathLength = 1024
+
+// fileIcon sends the icon (PNG) of the program at ?path=, for a custom app the
+// host wants to show with the program's own icon.
+func (s *Server) fileIcon(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Query().Get("path")
+	if path == "" || len(path) > maxPathLength || strings.ContainsAny(path, "\x00\r\n") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "send ?path= with the path of a program"})
+		return
+	}
+	s.fileIconMu.Lock()
+	png, err := s.system.FileIcon(path)
+	s.fileIconMu.Unlock()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(png) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no icon for that file"})
 		return
 	}
 	writeBody(w, http.StatusOK, "image/png", png)

@@ -1,8 +1,11 @@
 // The Apps page: search and open the programs of the Windows machine. The list
-// is read from Windows (and kept on disk, so it shows while Windows is off);
-// favourites and how often each app was opened are kept by the Rust side.
+// (Start menu programs and Store apps) is read from Windows and kept on disk, so
+// it shows while Windows is off; custom apps the person added, favourites and how
+// often each app was opened are kept by the Rust side.
 import { api, errorText, type App, type AppsView } from "./api";
+import { confirmRemove, openAppForm } from "./custom_app";
 import { machineExists, machineState, startMachine } from "./machine";
+import { iconFor } from "./icon";
 import { el } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -94,37 +97,12 @@ export function agoText(seconds: number, nowMs = Date.now()): string {
   return new Date(seconds * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
 }
 
-/** A colour for an app without an icon, the same one every time. */
-function colourFor(name: string): string {
-  let h = 0;
-  for (const c of name) h = (h * 31 + c.codePointAt(0)!) >>> 0;
-  return `hsl(${h % 360} 45% 38%)`;
-}
-
-function letters(name: string): string {
-  const words = name.trim().split(/\s+/);
-  const first = Array.from(words[0] ?? "?")[0] ?? "?";
-  const second = words.length > 1 ? (Array.from(words[1])[0] ?? "") : "";
-  return (first + second).toUpperCase();
-}
-
 const isFavourite = (app: App) => view.favourites.includes(app.id);
 
-// ---- Drawing ---------------------------------------------------------------------
+/** Whether the list has been read from Windows (custom apps are not part of it). */
+const hasWindowsApps = () => view.apps.some((a) => a.source !== "custom");
 
-function iconFor(app: App): HTMLElement {
-  if (app.icon?.startsWith("data:image/png;base64,")) {
-    const img = el("img", "ic");
-    img.src = app.icon;
-    img.alt = "";
-    img.draggable = false;
-    return img;
-  }
-  const tile = el("div", "ic letters", letters(app.name));
-  tile.style.background = colourFor(app.name);
-  tile.setAttribute("aria-hidden", "true");
-  return tile;
-}
+// ---- Drawing ---------------------------------------------------------------------
 
 function tileFor(app: App, subtitle: string): HTMLElement {
   const tile = el("div", "tile");
@@ -136,7 +114,7 @@ function tileFor(app: App, subtitle: string): HTMLElement {
   open.title = app.name;
   const text = el("span", "text");
   text.append(el("span", "n", app.name), el("span", "s", subtitle));
-  open.append(iconFor(app), text);
+  open.append(iconFor(app.name, app.icon), text);
   open.addEventListener("click", () => void launch(app));
 
   const fav = isFavourite(app);
@@ -256,6 +234,7 @@ function renderEmpty(): boolean {
 
   const action = $<HTMLButtonElement>("apps-empty-action");
   action.hidden = true;
+  $("apps-empty-add").hidden = !exists;
   let title = "No Windows apps yet";
   let text = "Once Windows is set up, its apps are listed here and open in their own windows.";
   if (exists && state === "running") {
@@ -382,6 +361,25 @@ async function setFavourite(app: App, favourite: boolean) {
   render();
 }
 
+/** Opens the form for a custom app, and takes the new list when it is saved. */
+async function editApp(start: { edit?: App; copyOf?: App }) {
+  hideMenu();
+  const saved = await openAppForm(start);
+  if (!saved) return;
+  view = saved;
+  problem = null;
+  note = "";
+  render();
+}
+
+async function removeApp(app: App) {
+  const saved = await confirmRemove(app);
+  if (!saved) return;
+  view = saved;
+  problem = null;
+  render();
+}
+
 // ---- The right-click menu --------------------------------------------------------
 
 function hideMenu() {
@@ -403,6 +401,11 @@ function showMenu(app: App, x: number, y: number) {
   };
   item(`Open ${app.name}`, () => void launch(app));
   item(isFavourite(app) ? "Remove from favourites" : "Add to favourites", () => void setFavourite(app, !isFavourite(app)));
+  if (app.source === "custom") {
+    item("Edit…", () => void editApp({ edit: app }));
+    item("Remove…", () => void removeApp(app));
+  }
+  item("Make a custom app from this…", () => void editApp({ copyOf: app }));
   menu.hidden = false;
   // Keep the whole menu on screen.
   const box = menu.getBoundingClientRect();
@@ -473,7 +476,7 @@ function maybeRead() {
     autoAsked = false;
     return;
   }
-  if (loaded && view.apps.length === 0 && !autoAsked && !busy) {
+  if (loaded && !hasWindowsApps() && !autoAsked && !busy) {
     autoAsked = true;
     void refreshList();
   }
@@ -510,6 +513,8 @@ export function startAppsPage() {
     renderContent();
   });
   $("apps-refresh").addEventListener("click", () => void refreshList());
+  $("apps-add").addEventListener("click", () => void editApp({}));
+  $("apps-empty-add").addEventListener("click", () => void editApp({}));
   $("apps-empty-action").addEventListener("click", () => {
     if (machineState() === "running") void refreshList();
     else startMachine();

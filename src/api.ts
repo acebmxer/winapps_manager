@@ -104,7 +104,7 @@ export interface App {
   path: string;
   args: string;
   workdir: string;
-  /** Where it comes from: "windows" (the Start menu), later "store" and "custom". */
+  /** Where it comes from: "windows" (the Start menu), "store" (a Microsoft Store app) or "custom" (added here). */
   source: string;
   /** A `data:image/png;base64,...` address, or null when Windows gave no icon. */
   icon: string | null;
@@ -122,6 +122,17 @@ export interface AppsView {
   fetched_at: number;
   favourites: string[];
   usage: Record<string, Usage>;
+}
+
+/** What the custom app form sends; `id` is set when an existing custom app is edited. */
+export interface CustomAppInput {
+  id: string | null;
+  name: string;
+  /** The program's path inside Windows. */
+  path: string;
+  args: string;
+  /** A `data:image/...;base64,...` address, or null. */
+  icon: string | null;
 }
 
 export type MachineAction = "start" | "stop" | "restart" | "pause" | "unpause";
@@ -148,6 +159,10 @@ export const api = {
   appsRefresh: () => invoke<AppsView>("apps_refresh"),
   appLaunch: (id: string) => invoke<void>("app_launch", { id }),
   appSetFavourite: (id: string, favourite: boolean) => invoke<void>("app_set_favourite", { id, favourite }),
+  customAppSave: (input: CustomAppInput) => invoke<AppsView>("custom_app_save", { input }),
+  customAppRemove: (id: string) => invoke<AppsView>("custom_app_remove", { id }),
+  appIconFromFile: (path: string) => invoke<string>("app_icon_from_file", { path }),
+  appIconFromWindows: (path: string) => invoke<string | null>("app_icon_from_windows", { path }),
   containerLog: (lines: number) => invoke<string>("container_log", { lines }),
   appLog: () => invoke<string>("get_app_log"),
   winappsConf: () => invoke<WinappsConf>("get_winapps_conf"),

@@ -29,3 +29,7 @@ func (otherSystem) SyncClock(int64) error {
 func (otherSystem) ScanApps() ([]RawApp, error) {
 	return nil, errors.New("apps can only be listed on Windows")
 }
+
+func (otherSystem) FileIcon(string) ([]byte, error) {
+	return nil, errors.New("icons can only be drawn on Windows")
+}

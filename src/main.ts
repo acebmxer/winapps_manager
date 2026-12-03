@@ -49,9 +49,11 @@ $("tab-apps").parentElement!.addEventListener("keydown", (e) => {
 
 interface Settings {
   theme: Theme;
+  /** How large app windows are drawn, in percent. */
+  app_scale: number;
 }
 
-let settings: Settings = { theme: cachedTheme() };
+let settings: Settings = { theme: cachedTheme(), app_scale: 100 };
 
 // Paint the last theme straight away; the saved settings confirm it below.
 applyTheme(settings.theme);
@@ -74,6 +76,29 @@ themeSelect.addEventListener("change", async () => {
   const theme = themeSelect.value as Theme;
   applyTheme(theme);
   await save({ ...settings, theme });
+});
+
+// Application scaling: the sizes people usually want, and the saved one when it is another.
+const APP_SCALES = [100, 125, 140, 150, 175, 180, 200, 250, 300, 400, 500];
+const appScaleSelect = $<HTMLSelectElement>("app-scale");
+
+function fillAppScale() {
+  const sizes = APP_SCALES.includes(settings.app_scale) ? APP_SCALES : [...APP_SCALES, settings.app_scale].sort((a, b) => a - b);
+  appScaleSelect.replaceChildren(
+    ...sizes.map((size) => {
+      const option = document.createElement("option");
+      option.value = String(size);
+      option.textContent = `${size}%`;
+      return option;
+    }),
+  );
+  appScaleSelect.value = String(settings.app_scale);
+}
+
+appScaleSelect.addEventListener("change", async () => {
+  await save({ ...settings, app_scale: Number(appScaleSelect.value) });
+  // A refused change leaves the saved size showing.
+  appScaleSelect.value = String(settings.app_scale);
 });
 
 // Groups on the left: clicking one scrolls its rows into view.
@@ -117,6 +142,7 @@ async function start() {
   }
   themeSelect.value = settings.theme;
   applyTheme(settings.theme);
+  fillAppScale();
 }
 
 startMachinePage();

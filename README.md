@@ -48,9 +48,10 @@ size.*
 > computer and walks you through installing Windows in a Podman container;
 > the Machine page starts, stops and pauses it, shows how it is doing and
 > opens its desktop; Logs shows what happened; Settings shows your
-> `winapps.conf`; Apps lists the programs in Windows' Start menu and opens
-> each in its own window. Store apps, your own apps and everything after
-> them under "What it will do" are not built yet. The install steps were
+> `winapps.conf`; Apps lists the programs in Windows' Start menu and its
+> Store apps, lets you add your own, and opens each in its own window (Settings
+> sets how large those windows are). Everything after them under "What it
+> will do" is not built yet. The install steps were
 > proven with a real Windows 11 download in a test container; the wizard in
 > the running app has not been tried yet.
 

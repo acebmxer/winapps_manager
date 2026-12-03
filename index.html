@@ -38,12 +38,16 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>
           <h1 id="apps-empty-title">No Windows apps yet</h1>
           <p id="apps-empty-text">Once Windows is set up, its apps are listed here and open in their own windows.</p>
-          <button id="apps-empty-action" type="button" class="btn primary" hidden></button>
+          <div class="actions">
+            <button id="apps-empty-action" type="button" class="btn primary" hidden></button>
+            <button id="apps-empty-add" type="button" class="btn" hidden>Add an app</button>
+          </div>
         </div>
         <div id="apps-view" hidden>
           <div class="searchrow">
             <input id="apps-search" class="search" type="search" placeholder="Search your Windows apps…" aria-label="Search your Windows apps" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="apps-content" />
             <button id="apps-mode" type="button" class="btn">List</button>
+            <button id="apps-add" type="button" class="btn" title="Add a program that is in Windows to this list">Add an app</button>
             <button id="apps-refresh" type="button" class="btn">Refresh</button>
           </div>
           <div class="chips-row">
@@ -66,6 +70,8 @@
           <p class="hint">Enter opens the highlighted app · right-click for more · ★ pins an app to Favourites</p>
         </div>
         <div id="apps-menu" class="menu" role="menu" hidden></div>
+        <dialog id="app-form" aria-label="Custom app"></dialog>
+        <dialog id="app-confirm" aria-label="Remove a custom app"></dialog>
       </section>
 
       <section class="page" id="machine" role="tabpanel" aria-labelledby="tab-machine" hidden>
@@ -118,6 +124,7 @@
             <input id="settings-search" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off" spellcheck="false" />
             <nav id="settings-cats" aria-label="Setting groups">
               <button type="button" class="cat" data-cat="appearance" aria-current="true">Appearance</button>
+              <button type="button" class="cat" data-cat="display">Display</button>
               <button type="button" class="cat" data-cat="winapps">WinApps</button>
             </nav>
           </div>
@@ -135,6 +142,18 @@
                     <option value="light">Light</option>
                     <option value="dark">Dark</option>
                   </select>
+                </div>
+              </div>
+            </div>
+            <div class="group" data-cat="display">
+              <h2>Display</h2>
+              <div class="card rows">
+                <div class="row">
+                  <div class="label">
+                    <label for="app-scale">Application scaling</label>
+                    <span>How large app windows are drawn. 100% is normal size; raise it on a screen with very small text. Used the next time an app is opened</span>
+                  </div>
+                  <select id="app-scale"></select>
                 </div>
               </div>
             </div>

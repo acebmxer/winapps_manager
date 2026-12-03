@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,6 +23,9 @@ type fakeSystem struct {
 	// found is what a scan of the Start menu returns; scans counts the scans.
 	found []RawApp
 	scans *int
+	// icon is what drawing a file's icon returns; iconPaths records the paths asked for.
+	icon      []byte
+	iconPaths *[]string
 }
 
 func (f fakeSystem) Metrics() (Metrics, error)   { return f.metrics, f.err }
@@ -34,6 +38,13 @@ func (f fakeSystem) SyncClock(unix int64) error {
 		*f.synced = append(*f.synced, unix)
 	}
 	return f.err
+}
+
+func (f fakeSystem) FileIcon(path string) ([]byte, error) {
+	if f.iconPaths != nil {
+		*f.iconPaths = append(*f.iconPaths, path)
+	}
+	return f.icon, f.err
 }
 
 func (f fakeSystem) ScanApps() ([]RawApp, error) {
@@ -58,7 +69,7 @@ func get(t *testing.T, s *Server, path, auth string) *httptest.ResponseRecorder 
 
 func TestEveryRouteNeedsTheToken(t *testing.T) {
 	s := NewServer(token, "1.2.3", fakeSystem{})
-	for _, path := range []string{"/health", "/version", "/metrics", "/rdp/status", "/windows", "/apps", "/icon?id=x"} {
+	for _, path := range []string{"/health", "/version", "/metrics", "/rdp/status", "/windows", "/apps", "/icon?id=x", `/icon/file?path=C:%5Cx.exe`} {
 		for _, auth := range []string{"", "Bearer ", "Bearer wrong", token, "Basic " + token, "Bearer " + token + "x"} {
 			if rec := get(t, s, path, auth); rec.Code != http.StatusUnauthorized {
 				t.Errorf("%s with %q: got %d, want 401", path, auth, rec.Code)
@@ -357,5 +368,106 @@ func TestParseScanReadsBase64JSONWithIconsAndNonASCIINames(t *testing.T) {
 		if _, err := parseScan([]byte(bad)); err == nil {
 			t.Errorf("%q should be refused", bad)
 		}
+	}
+}
+
+func TestStoreAppsAreListedWithTheirSourceAndAStartMenuShortcutWinsOnTheSameName(t *testing.T) {
+	found := []RawApp{
+		{Name: "Calculator", Path: `C:\Windows\explorer.exe`, Args: `shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App`, Source: "store", Icon: png},
+		{Name: "Photos", Path: `C:\Windows\explorer.exe`, Args: `shell:AppsFolder\Microsoft.Windows.Photos_8wekyb3d8bbwe!App`, Source: "store"},
+		{Name: "Photos", Path: `C:\Tools\photos.exe`, Source: "windows"},
+		{Name: "Notepad", Path: `C:\Windows\notepad.exe`},
+	}
+	apps, icons := cleanApps(found)
+	var got []string
+	for _, a := range apps {
+		got = append(got, a.Name+"|"+a.Source+"|"+a.Path)
+	}
+	want := `Calculator|store|C:\Windows\explorer.exe,Notepad|windows|C:\Windows\notepad.exe,Photos|windows|C:\Tools\photos.exe`
+	if strings.Join(got, ",") != want {
+		t.Errorf("got %v", got)
+	}
+	if apps[0].Args != `shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App` || !bytes.Equal(icons[apps[0].ID], png) {
+		t.Errorf("the Store app lost its way to open or its icon: %+v", apps[0])
+	}
+	// An unknown source is a Start menu shortcut, never something the host treats specially.
+	if apps, _ := cleanApps([]RawApp{{Name: "X", Path: `C:\x.exe`, Source: "custom"}}); apps[0].Source != "windows" {
+		t.Errorf("source %q", apps[0].Source)
+	}
+}
+
+func TestParseScanKeepsTheSource(t *testing.T) {
+	json := `[{"name":"Calculator","path":"C:\\Windows\\explorer.exe","args":"shell:AppsFolder\\X!App","workdir":"","icon":null,"source":"store"}]`
+	got, err := parseScan([]byte(base64.StdEncoding.EncodeToString([]byte(json))))
+	if err != nil || len(got) != 1 || got[0].Source != "store" || got[0].Icon != nil {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+func TestAFileIconIsDrawnForTheGivenPath(t *testing.T) {
+	var asked []string
+	s := NewServer(token, "1", fakeSystem{icon: png, iconPaths: &asked})
+	path := `C:\Program Files\My App\100% app & co.exe`
+	rec := get(t, s, "/icon/file?path="+url.QueryEscape(path), "Bearer "+token)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || !bytes.Equal(rec.Body.Bytes(), png) || rec.Header().Get("Content-Length") != strconv.Itoa(len(png)) {
+		t.Errorf("%d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	if len(asked) != 1 || asked[0] != path {
+		t.Errorf("asked for %q", asked)
+	}
+}
+
+func TestAFileIconNeedsARealPath(t *testing.T) {
+	var asked []string
+	s := NewServer(token, "1", fakeSystem{icon: png, iconPaths: &asked})
+	for _, query := range []string{"", "path=", "path=a%0Ab", "path=a%0Db", "path=a%00b", "path=" + strings.Repeat("x", maxPathLength+1)} {
+		if rec := get(t, s, "/icon/file?"+query, "Bearer "+token); rec.Code != http.StatusBadRequest {
+			t.Errorf("%.30q: %d", query, rec.Code)
+		}
+	}
+	if len(asked) != 0 {
+		t.Errorf("a refused path reached Windows: %q", asked)
+	}
+}
+
+func TestAFileWithoutAnIconIs404AndAFailureIs500(t *testing.T) {
+	s := NewServer(token, "1", fakeSystem{})
+	if rec := get(t, s, "/icon/file?path=C:%5Cx.exe", "Bearer "+token); rec.Code != http.StatusNotFound {
+		t.Errorf("no icon: %d", rec.Code)
+	}
+	s = NewServer(token, "1", fakeSystem{err: errors.New("powershell is gone")})
+	if rec := get(t, s, "/icon/file?path=C:%5Cx.exe", "Bearer "+token); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "powershell is gone") {
+		t.Errorf("failure: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestParseIcon(t *testing.T) {
+	if got, err := parseIcon([]byte(base64.StdEncoding.EncodeToString(png) + "\r\n")); err != nil || !bytes.Equal(got, png) {
+		t.Errorf("%v %v", got, err)
+	}
+	if got, err := parseIcon([]byte(" \r\n")); err != nil || got != nil {
+		t.Errorf("no icon: %v %v", got, err)
+	}
+	if _, err := parseIcon([]byte("!!!")); err == nil {
+		t.Error("garbage should be refused")
+	}
+}
+
+func TestTheScriptsAreJoinedInTheOrderTheyNeed(t *testing.T) {
+	order := func(script string, names ...string) {
+		t.Helper()
+		last := -1
+		for _, n := range names {
+			at := strings.Index(script, n)
+			if at < 0 || at < last {
+				t.Errorf("%q is missing or out of order", n)
+			}
+			last = at
+		}
+	}
+	order(scanAppsScript, "function Get-IconFromFile", "function Get-StoreApps", "Get-StoreApps)", "ConvertTo-Json")
+	order(fileIconFullScript, "function Get-IconFromFile", "WAM_ICON_PATH")
+	if strings.Contains(fileIconFullScript, "Get-StoreApps") {
+		t.Error("drawing one icon does not need the Store scan")
 	}
 }

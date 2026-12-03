@@ -1,5 +1,9 @@
 mod accent;
+mod checks;
+mod machine;
+mod podman;
 mod settings;
+mod winapps_conf;
 mod window_state;
 
 use tauri::Manager;
@@ -32,7 +36,25 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![settings::get_settings, settings::save_settings, accent::system_accent])
+        .invoke_handler(tauri::generate_handler![
+            settings::get_settings,
+            settings::save_settings,
+            accent::system_accent,
+            checks::run_checks,
+            machine::get_machine_config,
+            machine::default_machine_config,
+            podman::machine_status,
+            podman::machine_create,
+            podman::machine_start,
+            podman::machine_stop,
+            podman::machine_restart,
+            podman::machine_pause,
+            podman::machine_unpause,
+            podman::machine_remove,
+            winapps_conf::get_winapps_conf,
+            winapps_conf::preview_winapps_sync,
+            winapps_conf::sync_winapps_conf,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running WinApps-Manager");
 }

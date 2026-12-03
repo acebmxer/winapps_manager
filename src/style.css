@@ -235,3 +235,68 @@ select {
   background: var(--panel2);
   cursor: pointer;
 }
+
+/* State dots: green is the default; the others say what is wrong or waiting. */
+.dot.warn { background: var(--warn); }
+.dot.bad { background: var(--bad); }
+.dot.big { width: 14px; height: 14px; flex: none; }
+
+/* Pages with one column of content. */
+.wide { max-width: 860px; }
+.wide > h1 { margin: 0 0 6px; font-size: 20px; }
+.wide > p { margin: 0 0 4px; }
+
+.btn {
+  padding: 6px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--panel2);
+  cursor: pointer;
+}
+.btn:hover:not(:disabled) { background: var(--hover); }
+.btn:disabled { color: var(--text3); cursor: default; opacity: 0.6; }
+.btn.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
+.btn.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(0.92); }
+
+.grow { flex: 1; min-width: 0; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.bar { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
+
+/* Machine: state banner, then a list of details. */
+.banner { display: flex; align-items: center; gap: 16px; padding: 18px 20px; }
+.banner h1 { margin: 0; font-size: 18px; }
+.banner p { margin: 2px 0 0; }
+#machine-error { margin: 12px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.row .value { max-width: 55%; color: var(--text2); text-align: right; overflow-wrap: anywhere; }
+
+/* Setup: one row per check, with a mark that says whether it passed. */
+.check { align-items: flex-start; }
+.check .mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--ok);
+}
+.check.fail .mark { background: var(--bad); }
+.row .label .title { display: block; color: var(--text); font-size: 14px; font-weight: 600; }
+.check .label .help { display: block; margin-top: 4px; color: var(--text); }
+
+/* Settings → WinApps: what changing winapps.conf would do, before it does it. */
+.confirm { display: block; padding: 14px 16px; background: var(--panel2); border-bottom: 1px solid var(--line); }
+.confirm p { margin: 0 0 8px; }
+.confirm ul { margin: 0 0 12px; padding-left: 20px; }
+.confirm code { font-family: ui-monospace, monospace; font-size: 12.5px; }
+.confirm .actions { margin-top: 4px; }
+/* The row above a closed confirm box is the last one the card shows. */
+.rows > .row:has(+ .confirm[hidden]:last-child) { border-bottom: 0; }
+.rows > .confirm:last-child { border-bottom: 0; }
+
+.groups .group + .group { margin-top: 24px; }

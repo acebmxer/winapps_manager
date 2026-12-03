@@ -1,0 +1,383 @@
+//! Reads and writes WinApps' own config file, `~/.config/winapps/winapps.conf`,
+//! so the command-line WinApps keeps working next to this app.
+//!
+//! WinApps loads that file as a shell script (`KEY="value"` lines), and the
+//! user edits it by hand and keeps comments in it. So the file is never
+//! regenerated: a change replaces the one line it is about and leaves every
+//! other byte (comments, other keys, order) as it was.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+use crate::machine::{self, MachineConfig};
+use crate::settings::write_private;
+
+/// The key that holds the Windows password. It is never sent to the window.
+const PASSWORD_KEY: &str = "RDP_PASS";
+
+/// Where the file lives: `$XDG_CONFIG_HOME/winapps/winapps.conf`, else
+/// `~/.config/winapps/winapps.conf` (what WinApps itself reads).
+pub fn conf_path() -> Option<PathBuf> {
+    let base = match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        Some(dir) => dir,
+        None => PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?).join(".config"),
+    };
+    Some(base.join("winapps").join("winapps.conf"))
+}
+
+/// One `KEY=value` line: the key and where its raw value starts.
+struct Assignment {
+    key: String,
+    value_start: usize,
+}
+
+fn is_key(s: &str) -> bool {
+    let mut chars = s.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Every assignment in the file, in order. Comments and blank lines are not.
+fn assignments(text: &str) -> Vec<Assignment> {
+    let mut found = Vec::new();
+    let mut offset = 0;
+    for raw in text.split_inclusive('\n') {
+        let trimmed = raw.trim_start();
+        let body = trimmed.strip_prefix("export ").map(str::trim_start).unwrap_or(trimmed);
+        if let Some((key, _)) = body.split_once('=') {
+            if is_key(key) {
+                let value_start = offset + (raw.len() - body.len()) + key.len() + 1;
+                found.push(Assignment { key: key.to_string(), value_start });
+            }
+        }
+        offset += raw.len();
+    }
+    found
+}
+
+/// The value written after `=`, the way the shell reads it: double quotes
+/// (with `\"`, `\\`, `\$` and `` \` `` escapes), single quotes, or bare up to
+/// the first space. A `# comment` after the value is not part of it.
+fn parse_value(raw: &str) -> String {
+    let raw = raw.trim_end_matches(['\n', '\r']);
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' if matches!(chars.peek(), Some('"' | '\\' | '$' | '`')) => out.push(chars.next().unwrap_or('\\')),
+                        c => out.push(c),
+                    }
+                }
+            }
+            '\'' => {
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    out.push(c);
+                }
+            }
+            '\\' => out.push(chars.next().unwrap_or('\\')),
+            c if c.is_whitespace() || c == '#' => break,
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The effective value of `key`: the last assignment wins, as in the shell.
+pub fn get(text: &str, key: &str) -> Option<String> {
+    let last = assignments(text).into_iter().rfind(|a| a.key == key)?;
+    let line_end = text[last.value_start..].find('\n').map_or(text.len(), |i| last.value_start + i);
+    Some(parse_value(&text[last.value_start..line_end]))
+}
+
+/// `value` as a double-quoted shell string.
+fn quote(value: &str) -> Result<String, String> {
+    if value.contains(['\n', '\r', '\0']) {
+        return Err("A winapps.conf value cannot contain a line break".to_string());
+    }
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        if matches!(c, '"' | '\\' | '$' | '`') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    Ok(out)
+}
+
+/// `text` with each `(key, value)` set: the last existing line for the key is
+/// rewritten in place (a trailing comment on it is kept), a key not in the
+/// file is added at the end. Nothing else changes.
+pub fn apply(text: &str, updates: &[(&str, String)]) -> Result<String, String> {
+    let mut text = text.to_string();
+    for (key, value) in updates {
+        if !is_key(key) {
+            return Err(format!("Not a winapps.conf key: {key}"));
+        }
+        let quoted = quote(value)?;
+        match assignments(&text).into_iter().rfind(|a| a.key == *key) {
+            Some(a) => {
+                let line_end = text[a.value_start..].find('\n').map_or(text.len(), |i| a.value_start + i);
+                let old = &text[a.value_start..line_end];
+                let comment = trailing_comment(old);
+                text.replace_range(a.value_start..line_end, &format!("{quoted}{comment}"));
+            }
+            None => {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&format!("{key}={quoted}\n"));
+            }
+        }
+    }
+    Ok(text)
+}
+
+/// The ` # comment` at the end of a value (with the space before it), or "".
+fn trailing_comment(raw: &str) -> &str {
+    let (mut in_double, mut in_single, mut escaped) = (false, false, false);
+    let mut prev_space = true;
+    for (i, c) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && !in_single {
+            escaped = true;
+        } else if c == '"' && !in_single {
+            in_double = !in_double;
+        } else if c == '\'' && !in_double {
+            in_single = !in_single;
+        } else if c == '#' && !in_double && !in_single && prev_space && i > 0 {
+            let start = raw[..i].trim_end().len();
+            return raw[start..].trim_end_matches('\r');
+        }
+        prev_space = c.is_whitespace();
+    }
+    ""
+}
+
+/// What this app keeps in step with the machine, as `(key, value)`.
+fn machine_entries(cfg: &MachineConfig) -> Vec<(&'static str, String)> {
+    vec![
+        ("RDP_USER", cfg.username.clone()),
+        ("RDP_IP", "127.0.0.1".to_string()),
+        ("RDP_PORT", cfg.rdp_port.to_string()),
+        ("WAFLAVOR", "podman".to_string()),
+    ]
+}
+
+#[derive(Debug, Serialize)]
+pub struct WinappsConf {
+    /// Where the file is (or would be).
+    path: String,
+    exists: bool,
+    /// The values worth showing, never the password.
+    values: BTreeMap<String, String>,
+    has_password: bool,
+}
+
+const SHOWN: [&str; 7] = ["RDP_USER", "RDP_IP", "RDP_PORT", "WAFLAVOR", "RDP_SCALE", "RDP_FLAGS", "FREERDP_COMMAND"];
+
+fn describe(path: &std::path::Path, text: Option<&str>) -> WinappsConf {
+    let mut values = BTreeMap::new();
+    let mut has_password = false;
+    if let Some(text) = text {
+        for key in SHOWN {
+            if let Some(v) = get(text, key).filter(|v| !v.is_empty()) {
+                values.insert(key.to_string(), v);
+            }
+        }
+        has_password = get(text, PASSWORD_KEY).is_some_and(|v| !v.is_empty());
+    }
+    WinappsConf { path: path.display().to_string(), exists: text.is_some(), values, has_password }
+}
+
+fn read_conf(path: &std::path::Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Could not read {}: {e}", path.display())),
+    }
+}
+
+#[tauri::command]
+pub fn get_winapps_conf() -> Result<WinappsConf, String> {
+    let path = conf_path().ok_or("Cannot find your home folder")?;
+    let text = read_conf(&path)?;
+    Ok(describe(&path, text.as_deref()))
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Change {
+    key: String,
+    /// `None` when the file has no such line yet.
+    from: Option<String>,
+    to: String,
+}
+
+fn changes(text: &str, entries: &[(&'static str, String)]) -> Vec<Change> {
+    entries
+        .iter()
+        .filter_map(|(key, to)| {
+            let from = get(text, key);
+            (from.as_deref() != Some(to.as_str())).then(|| Change { key: key.to_string(), from, to: to.clone() })
+        })
+        .collect()
+}
+
+/// What `sync_winapps_conf` would change for the current machine.
+#[tauri::command]
+pub fn preview_winapps_sync(app: tauri::AppHandle) -> Result<Vec<Change>, String> {
+    let cfg = machine::load(&app)?.ok_or("There is no Windows machine yet")?;
+    let path = conf_path().ok_or("Cannot find your home folder")?;
+    let text = read_conf(&path)?.unwrap_or_default();
+    Ok(changes(&text, &machine_entries(&cfg)))
+}
+
+/// Writes the machine's user name, address, port and back end into
+/// winapps.conf. The first time it changes an existing file, the original is
+/// copied to `winapps.conf.wam-backup` (kept, never overwritten) so the change
+/// can be undone. The file stays readable by its owner only.
+#[tauri::command]
+pub fn sync_winapps_conf(app: tauri::AppHandle) -> Result<Vec<Change>, String> {
+    let cfg = machine::load(&app)?.ok_or("There is no Windows machine yet")?;
+    let path = conf_path().ok_or("Cannot find your home folder")?;
+    let existing = read_conf(&path)?;
+    let entries = machine_entries(&cfg);
+    let done = changes(existing.as_deref().unwrap_or(""), &entries);
+    if done.is_empty() {
+        return Ok(done);
+    }
+    let dir = path.parent().ok_or("Bad winapps.conf path")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    if let Some(text) = &existing {
+        let backup = path.with_file_name("winapps.conf.wam-backup");
+        if !backup.exists() {
+            write_private(&backup, text)?;
+        }
+    }
+    let updated = apply(existing.as_deref().unwrap_or(""), &entries)?;
+    write_private(&path, &updated)?;
+    Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "# my notes\nRDP_USER=\"MyWindowsUser\"\n\n# RDP_PORT=\"1111\"\nRDP_PORT=\"3389\" # host port\nWAFLAVOR='docker'\nRDP_FLAGS=\"/cert:tofu /sound +home-drive\"\nDEBUG=true\nexport RDP_SCALE=100\n";
+
+    #[test]
+    fn reads_quoted_bare_and_commented_values() {
+        assert_eq!(get(SAMPLE, "RDP_USER").as_deref(), Some("MyWindowsUser"));
+        assert_eq!(get(SAMPLE, "RDP_PORT").as_deref(), Some("3389"));
+        assert_eq!(get(SAMPLE, "WAFLAVOR").as_deref(), Some("docker"));
+        assert_eq!(get(SAMPLE, "RDP_FLAGS").as_deref(), Some("/cert:tofu /sound +home-drive"));
+        assert_eq!(get(SAMPLE, "DEBUG").as_deref(), Some("true"));
+        assert_eq!(get(SAMPLE, "RDP_SCALE").as_deref(), Some("100"));
+        assert_eq!(get(SAMPLE, "MISSING"), None);
+    }
+
+    #[test]
+    fn the_last_assignment_wins() {
+        assert_eq!(get("A=1\nA=2\n", "A").as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn escapes_are_read_back() {
+        assert_eq!(get("P=\"a\\\"b\\\\c\\$d\\`e\"\n", "P").as_deref(), Some("a\"b\\c$d`e"));
+        assert_eq!(get("P=\"has # inside\"\n", "P").as_deref(), Some("has # inside"));
+    }
+
+    #[test]
+    fn a_value_with_no_trailing_newline_is_read() {
+        assert_eq!(get("A=\"x\"", "A").as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn apply_changes_only_the_named_line() {
+        let out = apply(SAMPLE, &[("WAFLAVOR", "podman".into())]).unwrap();
+        assert_eq!(out, SAMPLE.replace("WAFLAVOR='docker'", "WAFLAVOR=\"podman\""));
+    }
+
+    #[test]
+    fn apply_keeps_a_trailing_comment_and_skips_commented_keys() {
+        let out = apply(SAMPLE, &[("RDP_PORT", "47400".into())]).unwrap();
+        assert!(out.contains("# RDP_PORT=\"1111\"\n"));
+        assert!(out.contains("RDP_PORT=\"47400\" # host port\n"));
+        assert_eq!(get(&out, "RDP_PORT").as_deref(), Some("47400"));
+    }
+
+    #[test]
+    fn apply_adds_missing_keys_at_the_end() {
+        let out = apply("A=\"1\"", &[("B", "2".into())]).unwrap();
+        assert_eq!(out, "A=\"1\"\nB=\"2\"\n");
+        assert_eq!(apply("", &[("B", "2".into())]).unwrap(), "B=\"2\"\n");
+    }
+
+    #[test]
+    fn apply_quotes_what_the_shell_would_expand() {
+        let out = apply("", &[("P", "a\"b$c`d\\e f".into())]).unwrap();
+        assert_eq!(out, "P=\"a\\\"b\\$c\\`d\\\\e f\"\n");
+        assert_eq!(get(&out, "P").as_deref(), Some("a\"b$c`d\\e f"));
+    }
+
+    #[test]
+    fn apply_refuses_line_breaks_and_bad_keys() {
+        assert!(apply("", &[("P", "a\nb".into())]).is_err());
+        assert!(apply("", &[("P Q", "x".into())]).is_err());
+        assert!(apply("", &[("1P", "x".into())]).is_err());
+    }
+
+    #[test]
+    fn applying_the_same_values_twice_changes_nothing() {
+        let once = apply(SAMPLE, &[("RDP_USER", "me".into()), ("RDP_IP", "127.0.0.1".into())]).unwrap();
+        let twice = apply(&once, &[("RDP_USER", "me".into()), ("RDP_IP", "127.0.0.1".into())]).unwrap();
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn changes_lists_only_what_differs() {
+        let entries = vec![("RDP_USER", "MyWindowsUser".to_string()), ("RDP_PORT", "47400".to_string()), ("NEW", "x".to_string())];
+        let list = changes(SAMPLE, &entries);
+        assert_eq!(
+            list,
+            vec![
+                Change { key: "RDP_PORT".into(), from: Some("3389".into()), to: "47400".into() },
+                Change { key: "NEW".into(), from: None, to: "x".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_password_is_never_described() {
+        let text = "RDP_USER=\"u\"\nRDP_PASS=\"secret\"\n";
+        let d = describe(std::path::Path::new("/x/winapps.conf"), Some(text));
+        assert!(d.has_password);
+        assert!(!serde_json::to_string(&d).unwrap().contains("secret"));
+        assert_eq!(d.values.get("RDP_USER").map(String::as_str), Some("u"));
+    }
+
+    #[test]
+    fn a_missing_file_is_described_as_missing() {
+        let d = describe(std::path::Path::new("/x/winapps.conf"), None);
+        assert!(!d.exists && !d.has_password && d.values.is_empty());
+    }
+
+    #[test]
+    fn machine_entries_name_the_podman_back_end() {
+        let cfg =
+            MachineConfig { username: "me".into(), rdp_port: 47400, ..MachineConfig::default_for("/home/me/.local/share/winapps-manager") };
+        let e = machine_entries(&cfg);
+        assert!(e.contains(&("WAFLAVOR", "podman".to_string())));
+        assert!(e.contains(&("RDP_PORT", "47400".to_string())));
+        assert!(e.contains(&("RDP_IP", "127.0.0.1".to_string())));
+    }
+}

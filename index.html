@@ -42,10 +42,28 @@
       </section>
 
       <section class="page" id="machine" role="tabpanel" aria-labelledby="tab-machine" hidden>
-        <div class="empty">
+        <div id="machine-empty" class="empty">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></svg>
-          <h1>No Windows machine yet</h1>
-          <p>Once Windows is set up, you start, stop and watch it from here.</p>
+          <h1 id="machine-empty-title">No Windows machine yet</h1>
+          <p id="machine-empty-text">Once Windows is set up, you start, stop and watch it from here.</p>
+        </div>
+        <div id="machine-view" class="wide" hidden>
+          <div class="card banner">
+            <span id="machine-dot" class="dot off big"></span>
+            <div class="grow">
+              <h1 id="machine-title">Stopped</h1>
+              <p id="machine-sub" class="muted"></p>
+            </div>
+            <div class="actions">
+              <button id="machine-start" type="button" class="btn primary">Start</button>
+              <button id="machine-stop" type="button" class="btn">Stop</button>
+              <button id="machine-restart" type="button" class="btn">Restart</button>
+              <button id="machine-pause" type="button" class="btn">Pause</button>
+            </div>
+          </div>
+          <p id="machine-error" class="error" role="alert" hidden></p>
+          <h2>Details</h2>
+          <div id="machine-details" class="card rows"></div>
         </div>
       </section>
 
@@ -63,6 +81,7 @@
             <input id="settings-search" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off" spellcheck="false" />
             <nav id="settings-cats" aria-label="Setting groups">
               <button type="button" class="cat" data-cat="appearance" aria-current="true">Appearance</button>
+              <button type="button" class="cat" data-cat="winapps">WinApps</button>
             </nav>
           </div>
           <div id="settings-groups" class="groups">
@@ -82,6 +101,10 @@
                 </div>
               </div>
             </div>
+            <div class="group" data-cat="winapps">
+              <h2>WinApps</h2>
+              <div id="winapps-rows" class="card rows"></div>
+            </div>
             <p id="settings-none" class="muted" hidden>No settings match your search.</p>
             <p id="settings-error" class="error" role="alert" hidden></p>
           </div>
@@ -89,10 +112,15 @@
       </section>
 
       <section class="page" id="setup" role="tabpanel" aria-labelledby="tab-setup" hidden>
-        <div class="empty">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5z" /><path d="M9 9l2 2 4-4M9 15h6" /></svg>
+        <div class="wide">
           <h1>Set up Windows</h1>
-          <p>Setting up Windows from the app is not available in this version yet.</p>
+          <p class="muted">Windows runs in a Podman container on this computer. These checks show whether it can. Installing Windows from the app is not available in this version yet.</p>
+          <h2>This computer</h2>
+          <div id="checks" class="card rows" aria-live="polite"></div>
+          <div class="bar">
+            <button id="checks-again" type="button" class="btn">Check again</button>
+            <span id="checks-summary" class="muted" role="status"></span>
+          </div>
         </div>
       </section>
 

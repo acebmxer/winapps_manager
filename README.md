@@ -19,9 +19,11 @@ the same `~/.config/winapps/winapps.conf`.
 
 > **Status: early development, no release yet.** The app window opens with
 > its pages (Apps, Machine, Devices, Settings, Setup, Logs) and follows your
-> desktop's light or dark theme and accent colour, but setting up and running
-> Windows is not built yet. Everything under "What it will do" is still to
-> come.
+> desktop's light or dark theme and accent colour. The Setup page checks that
+> your computer can run Windows, the Machine page starts, stops and pauses the
+> Windows container, and Settings shows your `winapps.conf`. Installing
+> Windows from the app, and most of what is listed under "What it will do",
+> is not built yet.
 
 ## What it will do
 

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64">
+  <!-- Source of the app icons. The PNGs beside it are made from it with
+       rsvg-convert -w N -h N icon.svg -o NxN.png; index.html draws the same shapes. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3daee9" />
+      <stop offset="1" stop-color="#2e6fd0" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#bg)" />
+  <rect x="12" y="15" width="40" height="34" rx="5" fill="none" stroke="#fff" stroke-width="4" />
+  <path d="M12 24h40" stroke="#fff" stroke-width="4" />
+  <path d="M27 41l10-10M29 31h8v8" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

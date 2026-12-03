@@ -9,8 +9,8 @@ problems go through the Security tab instead; see [SECURITY.md](SECURITY.md).
 
 ## Development setup
 
-The app is a Tauri 2 window (Rust) with a TypeScript interface. Once the code
-exists, the README's Development section will list what to install. Then:
+The app is a Tauri 2 window (Rust) with a TypeScript interface. The README's
+[Development](README.md#development) section lists what to install. Then:
 
 ```
 npm install
@@ -23,9 +23,10 @@ The same checks CI runs:
 
 ```
 npm run build
+shellcheck scripts/*.sh
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
 Every user-facing change gets an entry in `CHANGELOG.md` under

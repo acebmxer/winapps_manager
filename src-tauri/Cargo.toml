@@ -1,0 +1,26 @@
+[package]
+name = "winapps-manager"
+version = "0.0.0"
+description = "Run Windows applications on Linux in their own windows"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "winapps_manager_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Same versions as the GTK stack Tauri builds on (gtk 0.19 with glib and gio
+# 0.22), so no second copy is compiled: check `cargo tree -d` after a Tauri
+# update. glib names the program for the desktop entry; gio reads the
+# desktop's accent colour over D-Bus.
+glib = "0.22"
+gio = "0.22"

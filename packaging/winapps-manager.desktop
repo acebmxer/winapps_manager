@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=WinApps-Manager
+Comment=Run Windows applications in their own windows
+Exec=winapps-manager
+Icon=winapps-manager
+Terminal=false
+Categories=System;Emulator;
+Keywords=Windows;WinApps;RDP;Podman;

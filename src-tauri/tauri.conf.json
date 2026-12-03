@@ -1,0 +1,47 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WinApps-Manager",
+  "mainBinaryName": "winapps-manager",
+  "version": "0.0.0",
+  "identifier": "io.github.acebmxer.winapps-manager",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "WinApps-Manager",
+        "width": 1200,
+        "height": 760,
+        "minWidth": 960,
+        "minHeight": 560
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm", "appimage"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.png"],
+    "category": "Utility",
+    "shortDescription": "Run Windows applications on Linux in their own windows",
+    "longDescription": "Sets up a Windows machine in a Podman container, finds the apps installed in it, and opens them in their own windows next to your Linux apps. Works with WinApps setups: it reads and writes the same winapps.conf.",
+    "publisher": "acebmxer",
+    "homepage": "https://github.com/acebmxer/winapps_manager",
+    "license": "MIT",
+    "linux": {
+      "deb": {
+        "desktopTemplate": "../packaging/winapps-manager.desktop"
+      },
+      "rpm": {
+        "desktopTemplate": "../packaging/winapps-manager.desktop"
+      }
+    }
+  }
+}

@@ -17,10 +17,11 @@ next to your Linux apps, without a terminal. It works with
 [WinApps](https://github.com/winapps-org/winapps) setups: it reads and writes
 the same `~/.config/winapps/winapps.conf`.
 
-> **Status: planning.** There is no code yet, only the repository set-up. The
-> plan and the list of WinBoat features it has to match are kept outside the
-> repo while they are being agreed. Nothing below is built until this note
-> says so.
+> **Status: early development, no release yet.** The app window opens with
+> its pages (Apps, Machine, Devices, Settings, Setup, Logs) and follows your
+> desktop's light or dark theme and accent colour, but setting up and running
+> Windows is not built yet. Everything under "What it will do" is still to
+> come.
 
 ## What it will do
 
@@ -43,6 +44,85 @@ with its own look:
 Linux with KVM enabled, Podman, and FreeRDP 3 with sound support. Tested
 desktops: KDE Plasma on Fedora. Other distros and desktops (GNOME, XFCE and
 the rest) are meant to work and are packaged as AppImage, `.deb` and `.rpm`.
+
+## Tech
+
+[Tauri](https://tauri.app): a native app window that draws a TypeScript/HTML/CSS
+interface with the system's built-in web renderer (WebKitGTK on Linux). It is
+not a browser tab and runs no local web server. A small Rust shell does the
+work on your computer.
+
+## Development
+
+Needs Node.js 22+, npm, Rust (cargo) and Tauri's system libraries:
+
+| Distro | Install |
+|---|---|
+| Fedora | `sudo dnf install rust cargo webkit2gtk4.1-devel gtk3-devel libsoup3-devel librsvg2-devel openssl-devel gcc pkgconf-pkg-config` |
+| Debian / Ubuntu | `sudo apt install curl libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libssl-dev build-essential pkg-config` |
+| Arch | `sudo pacman -S rust webkit2gtk-4.1 gtk3 libsoup3 librsvg openssl base-devel` |
+
+On Debian/Ubuntu, install Rust with [rustup](https://rustup.rs) and Node.js
+22 from [nodejs.org](https://nodejs.org) instead of apt; the packaged versions
+are often too old. Building the packages (`npx tauri build`) also needs
+`file`.
+
+Then:
+
+```
+npm install
+npm run tauri dev
+```
+
+The app icons in `src-tauri/icons/` are made from `icon.svg` there with
+`rsvg-convert` (Fedora: `librsvg2-tools`, Debian/Ubuntu: `librsvg2-bin`):
+
+```
+cd src-tauri/icons
+for n in 32 128; do rsvg-convert -w $n -h $n icon.svg -o ${n}x${n}.png; done
+rsvg-convert -w 512 -h 512 icon.svg -o icon.png
+```
+
+## Packaging
+
+Each release has three files, plus `SHA256SUMS` and its minisign signature
+`SHA256SUMS.minisig`:
+
+| File | For |
+|---|---|
+| `winapps-manager_<version>_amd64.deb` | Debian, Ubuntu and derivatives |
+| `winapps-manager-<version>-1.x86_64.rpm` | Fedora, openSUSE |
+| `winapps-manager_<version>_amd64.AppImage` | Any distro, including Arch |
+
+The `.deb` and `.rpm` pull in WebKitGTK and GTK through the package manager.
+The AppImage carries WebKitGTK itself but, like any AppImage, uses the
+desktop's own GTK, fonts and graphics libraries. There is no Flatpak: its
+sandbox would block Podman, KVM and USB devices.
+
+When the version in `src-tauri/tauri.conf.json` changes on `main`, the Release
+workflow builds all three on Ubuntu 22.04, tests each in clean Ubuntu,
+Fedora, openSUSE and Arch containers, and attaches them to a **draft** GitHub
+release for that version. Publishing the draft creates the tag, so the files
+are already there. Running the workflow by hand on `dev` (Actions → Release →
+Run workflow) publishes a **beta** pre-release at once, tagged
+`v<version>-beta.<n>`, counting up from 1 for each version, its notes listing
+what `CHANGELOG.md` has under `[Unreleased]`. Betas are never "latest". Version
+`0.0.0`, used until the first release, is never released.
+
+To build and smoke-test locally (needs podman or docker for the tests):
+
+```
+npx tauri build
+scripts/smoke_test.sh ubuntu src-tauri/target/release/bundle/deb
+scripts/smoke_test.sh fedora src-tauri/target/release/bundle/rpm
+scripts/smoke_test.sh opensuse src-tauri/target/release/bundle/rpm
+scripts/smoke_test.sh arch src-tauri/target/release/bundle/appimage
+```
+
+The smoke test installs the `.deb` or `.rpm` with the distro's own package
+manager (on Arch it unpacks the AppImage), checks the program, desktop entry
+and icon are in place, then starts the app as a normal user on a virtual
+display and fails if it exits.
 
 ## Contributing
 

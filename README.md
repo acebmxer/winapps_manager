@@ -17,6 +17,31 @@ next to your Linux apps, without a terminal. It works with
 [WinApps](https://github.com/winapps-org/winapps) setups: it reads and writes
 the same `~/.config/winapps/winapps.conf`.
 
+<p align="center">
+  <a href="docs/screenshots/ui-sample-apps-dark.png"><img src="docs/screenshots/ui-sample-apps-dark.png" alt="Apps page, dark theme" width="900"></a>
+</p>
+
+<table>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/ui-sample-apps-light.png"><img src="docs/screenshots/ui-sample-apps-light.png" alt="Apps, light theme"></a></td>
+    <td width="33%"><a href="docs/screenshots/ui-sample-machine-dark.png"><img src="docs/screenshots/ui-sample-machine-dark.png" alt="Machine, dark theme"></a></td>
+    <td width="33%"><a href="docs/screenshots/ui-sample-machine-light.png"><img src="docs/screenshots/ui-sample-machine-light.png" alt="Machine, light theme"></a></td>
+  </tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/ui-sample-devices-dark.png"><img src="docs/screenshots/ui-sample-devices-dark.png" alt="Devices, dark theme"></a></td>
+    <td width="33%"><a href="docs/screenshots/ui-sample-devices-light.png"><img src="docs/screenshots/ui-sample-devices-light.png" alt="Devices, light theme"></a></td>
+    <td width="33%"><a href="docs/screenshots/ui-sample-settings-dark.png"><img src="docs/screenshots/ui-sample-settings-dark.png" alt="Settings, dark theme"></a></td>
+  </tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/ui-sample-settings-light.png"><img src="docs/screenshots/ui-sample-settings-light.png" alt="Settings, light theme"></a></td>
+    <td width="33%"><a href="docs/screenshots/ui-sample-setup-dark.png"><img src="docs/screenshots/ui-sample-setup-dark.png" alt="Setup, dark theme"></a></td>
+    <td width="33%"><a href="docs/screenshots/ui-sample-setup-light.png"><img src="docs/screenshots/ui-sample-setup-light.png" alt="Setup, light theme"></a></td>
+  </tr>
+</table>
+
+*The UI sample the app is being built to match. Click a picture to see it full
+size.*
+
 > **Status: early development, no release yet.** The app window opens with
 > its pages (Apps, Machine, Devices, Settings, Setup, Logs) and follows your
 > desktop's light or dark theme and accent colour. The Setup page checks your

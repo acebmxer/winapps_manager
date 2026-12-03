@@ -286,3 +286,78 @@ func (s *windowsSystem) FileIcon(path string) ([]byte, error) {
 	}
 	return parseIcon(out)
 }
+
+// taskName is the scheduled task that runs the guest service (made by setup.ps1).
+const taskName = "WinApps-Manager guest service"
+
+// restartTaskName is a one-time task that starts the new program after this
+// one has exited. It is its own task because a task started by the guest
+// service's own task would end with it.
+const restartTaskName = "WinApps-Manager guest restart"
+
+// ApplyUpdate swaps the program on disk. Windows does not let a running
+// program be overwritten, but it does let it be renamed, so the old one is
+// moved aside and the new one takes its name. A one-time system task then
+// starts the guest service's own task again once this process has exited.
+func (s *windowsSystem) ApplyUpdate(exe []byte) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(self)
+	staged := filepath.Join(dir, "guest-service.new.exe")
+	aside := filepath.Join(dir, "guest-service.old.exe")
+	if err := os.WriteFile(staged, exe, 0o755); err != nil {
+		return err
+	}
+	_ = os.Remove(aside)
+	if err := os.Rename(self, aside); err != nil {
+		_ = os.Remove(staged)
+		return err
+	}
+	if err := os.Rename(staged, self); err != nil {
+		_ = os.Rename(aside, self)
+		return err
+	}
+	if err := scheduleRestart(dir); err != nil {
+		// Without the restart the new program would only run at the next
+		// boot; keep the old one running instead.
+		_ = os.Rename(self, staged)
+		_ = os.Rename(aside, self)
+		_ = os.Remove(staged)
+		return err
+	}
+	return nil
+}
+
+func scheduleRestart(dir string) error {
+	script := filepath.Join(dir, "restart.cmd")
+	// ping is the wait: `timeout` refuses to run without a console.
+	text := "@echo off\r\nping -n 4 127.0.0.1 >nul\r\nschtasks /run /tn \"" + taskName + "\"\r\nschtasks /delete /tn \"" + restartTaskName + "\" /f\r\n"
+	if err := os.WriteFile(script, []byte(text), 0o755); err != nil {
+		return err
+	}
+	create := exec.Command("schtasks", "/create", "/tn", restartTaskName, "/tr", `"`+script+`"`, "/sc", "once", "/st", "00:00", "/ru", "SYSTEM", "/f")
+	create.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if out, err := create.CombinedOutput(); err != nil {
+		return errors.New("could not schedule the restart: " + string(out))
+	}
+	run := exec.Command("schtasks", "/run", "/tn", restartTaskName)
+	run.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if out, err := run.CombinedOutput(); err != nil {
+		return errors.New("could not start the restart: " + string(out))
+	}
+	return nil
+}
+
+// cleanUpAfterUpdate removes what an earlier update left beside the program.
+func cleanUpAfterUpdate() {
+	self, err := os.Executable()
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(self)
+	for _, name := range []string{"guest-service.old.exe", "guest-service.new.exe", "restart.cmd"} {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+}

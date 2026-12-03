@@ -130,6 +130,17 @@ fn update_custom<R>(dir: &Path, change: impl FnOnce(&mut Vec<App>) -> Result<R, 
     update_file(&CUSTOM_LOCK, &dir.join(CUSTOM_FILE), change)
 }
 
+/// Forgets the list of apps read from the removed machine. Favourites, usage
+/// and custom apps are the person's own and stay.
+pub(crate) fn forget_list(app: &AppHandle) -> Result<(), String> {
+    let file = config_dir(app)?.join(CACHE_FILE);
+    match std::fs::remove_file(&file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not remove {}: {e}", file.display())),
+    }
+}
+
 /// The apps read from Windows, then the custom ones.
 fn view(dir: &Path) -> AppsView {
     let cache: Cache = read_json(&dir.join(CACHE_FILE));

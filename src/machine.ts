@@ -4,7 +4,8 @@ import { api, errorText, type MachineAction, type MachineConfig, type MachineSta
 import { lineChart } from "./chart";
 import { editionName, loadOptions } from "./options";
 import { getEvents, getHistory, getInfo, getLive, HISTORY_SLOTS, noteState, startLive, syncClock } from "./live";
-import { el, row } from "./ui";
+import { updateGuest } from "./guest_update";
+import { button, el, row } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -171,6 +172,13 @@ function renderNow() {
   }
   const service = row("WinApps service", live.guest_online ? (info?.guest_version ? `Version ${info.guest_version}` : "Reports how the machine is doing") : "Windows may still be starting. If this stays offline, watch the machine in the browser to see what Windows shows.", live.guest_online ? "Online" : "Offline");
   box.append(service);
+  if (info?.guest_current === false) {
+    const update = row("WinApps service update", "The service in Windows is not the version this app carries");
+    const go = button("Update…");
+    go.addEventListener("click", () => void updateGuest());
+    update.append(go);
+    box.append(update);
+  }
   if (live.rdp_connected !== null) box.append(row("Remote Desktop session", "Someone signed in to Windows through a window on this computer", live.rdp_connected ? "Connected" : "None"));
   const m = live.metrics;
   if (m) {

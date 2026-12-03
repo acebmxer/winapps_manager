@@ -25,6 +25,9 @@ pub struct MachineInfo {
     runtime: Option<String>,
     /// The guest service's version; none when it does not answer.
     guest_version: Option<String>,
+    /// Whether the guest service is the program this app carries: false when
+    /// it should be updated, none when that cannot be told.
+    guest_current: Option<bool>,
     /// Which Windows runs; none when the guest service does not answer, or is too old to say.
     windows: Option<WindowsInfo>,
 }
@@ -42,7 +45,8 @@ pub async fn machine_info(app: AppHandle) -> Result<MachineInfo, String> {
         let runtime = Podman::new().version();
         let guest_version = guest::json::<VersionBody>(cfg.guest_port, &cfg.guest_token, "/version").ok().flatten().map(|v| v.version);
         let windows = guest::json::<WindowsInfo>(cfg.guest_port, &cfg.guest_token, "/windows").ok().flatten();
-        MachineInfo { runtime, guest_version, windows }
+        let guest_current = crate::guest_update::is_current(&app, &cfg);
+        MachineInfo { runtime, guest_version, guest_current, windows }
     })
     .await
     .map_err(|e| e.to_string())

@@ -16,6 +16,8 @@ export interface Settings {
   advanced: boolean;
   experimental: boolean;
   reduce_motion: boolean;
+  /** Look for a newer version of this app when it starts. */
+  check_updates: boolean;
 }
 
 export let settings: Settings = {
@@ -29,6 +31,7 @@ export let settings: Settings = {
   advanced: false,
   experimental: false,
   reduce_motion: false,
+  check_updates: true,
 };
 
 const listeners: (() => void)[] = [];

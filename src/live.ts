@@ -29,11 +29,24 @@ let lastState: MachineState | null = null;
 let lastTick = Date.now();
 let busy = false;
 let onChange: () => void = () => {};
+/** The WinApps service was found to differ from the one this app carries; asked once per start of the machine. */
+let outdatedOffered = false;
+let onOutdated: () => void = () => {};
 
 export const getLive = () => live;
 export const getInfo = () => info;
 export const getHistory = () => history;
 export const getEvents = () => events;
+
+/** Calls `fn` once each time the machine comes up with a WinApps service that should be updated. */
+export function onGuestOutdated(fn: () => void) {
+  onOutdated = fn;
+}
+
+/** Forgets what was read about the machine, so the next tick reads it again. */
+export function reloadInfo() {
+  info = null;
+}
 
 export function note(text: string) {
   events = [{ time: new Date(), text }, ...events].slice(0, EVENTS_KEPT);
@@ -55,7 +68,10 @@ export function noteState(state: MachineState) {
   if (lastState !== null && text) note(text);
   if (state !== "running") {
     live = null;
-    if (state !== "paused") info = null;
+    if (state !== "paused") {
+      info = null;
+      outdatedOffered = false;
+    }
   }
   lastState = state;
 }
@@ -83,6 +99,10 @@ async function pull() {
       info = await api.machineInfo();
     } catch (e) {
       note(`Could not read the machine's details: ${errorText(e)}`);
+    }
+    if (info?.guest_current === false && !outdatedOffered) {
+      outdatedOffered = true;
+      onOutdated();
     }
   }
 }

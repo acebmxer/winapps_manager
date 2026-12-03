@@ -20,6 +20,15 @@ serde_json = "1"
 tauri-plugin-dialog = "2"
 # Free disk space (statvfs). Already part of the build through Tauri.
 libc = "0.2"
+# Fingerprint of the guest service program (what the guest service in Windows is checked against).
+sha2 = "0.11"
+# Update check and download from the project's GitHub releases. Pinned to a minor
+# version the same way linux_util_desktop pins it.
+ureq = "~3.4"
+# Checks the release's signature (SHA256SUMS.minisig) against src-tauri/minisign.pub.
+minisign-verify = "0.3"
+# A second start of the app brings the open window forward instead.
+tauri-plugin-single-instance = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Same versions as the GTK stack Tauri builds on (gtk 0.19 with glib and gio

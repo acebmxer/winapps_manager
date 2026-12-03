@@ -75,11 +75,43 @@ pub fn post(port: u16, token: &str, path: &str, body: &str) -> Result<bool, Stri
 }
 
 fn request(method: &str, port: u16, token: &str, path: &str, body: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
+    request_with(method, port, token, path, "application/json", &[], body.as_bytes(), timeout)
+}
+
+/// `POST path` with a body that is not JSON (a program to install), plus extra
+/// headers. Returns the status and the answer's text.
+pub fn post_bytes(
+    port: u16,
+    token: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let (status, reply) = request_with("POST", port, token, path, "application/octet-stream", headers, body, timeout)?;
+    Ok((status, String::from_utf8_lossy(&reply).into_owned()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request_with(
+    method: &str,
+    port: u16,
+    token: &str,
+    path: &str,
+    content_type: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    timeout: Duration,
+) -> Result<(u16, Vec<u8>), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|e| format!("The guest service is not reachable: {e}"))?;
-    stream.set_read_timeout(Some(timeout)).and_then(|_| stream.set_write_timeout(Some(TIMEOUT))).map_err(|e| e.to_string())?;
-    let head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccept: */*\r\n\r\n{body}", body.len());
-    stream.write_all(head.as_bytes()).map_err(|e| format!("The guest service did not take the request: {e}"))?;
+    stream.set_read_timeout(Some(timeout)).and_then(|_| stream.set_write_timeout(Some(timeout))).map_err(|e| e.to_string())?;
+    let extra: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+    let head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\nConnection: close\r\nAccept: */*\r\n\r\n", body.len());
+    // One write: the request leaves in one piece, as it always did.
+    let mut message = head.into_bytes();
+    message.extend_from_slice(body);
+    stream.write_all(&message).map_err(|e| format!("The guest service did not take the request: {e}"))?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).map_err(|e| format!("The guest service did not answer: {e}"))?;
     parse_response(&raw)

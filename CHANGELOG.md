@@ -12,6 +12,26 @@ release is cut.
 
 ### Added
 
+- Settings → Maintenance: remove the Windows machine. You type the machine's
+  name to confirm, and choose whether the Windows disk is deleted too (it is
+  kept unless you tick the box). Your favourites, custom apps, `winapps.conf`
+  and the folder shared with Windows are never touched.
+- Settings → About: the version, the licence, a link to the project page and
+  the notice that this app is not affiliated with Microsoft. "Check for
+  updates" (and a check when the app starts, which "Look for updates when the
+  app starts" turns off) finds a newer release on GitHub; "Download and
+  install" fetches the file for how this copy was installed, checks its
+  signature and checksum, and then replaces the AppImage or installs the
+  `.deb` or `.rpm` (the desktop asks for your password). Nothing is installed
+  unless the signature and checksum match.
+- The WinApps service inside Windows is kept the same as the one this app
+  carries. When the machine comes up with a different one, the app sends it
+  the new program and waits up to 45 seconds for it to answer. A service from
+  before this existed cannot take it; then a box shows the one step to do in
+  Windows (the files are put in the shared folder for it), and the Machine
+  page offers "Update…" again.
+- Starting the app a second time brings the open window forward instead of
+  opening another.
 - Devices page: share a folder on this computer with Windows (it shows up
   there as `\\host.lan\Data`), turn smart card passthrough on, and, as an
   experimental feature, hand USB devices to Windows. A device you give to

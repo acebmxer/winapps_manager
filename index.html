@@ -147,6 +147,8 @@
               <button type="button" class="cat adv" data-cat="remote">Remote Desktop</button>
               <button type="button" class="cat" data-cat="winapps">WinApps</button>
               <button type="button" class="cat" data-cat="advanced">Advanced</button>
+              <button type="button" class="cat" data-cat="maintenance">Maintenance</button>
+              <button type="button" class="cat" data-cat="about">About</button>
             </nav>
           </div>
           <div id="settings-groups" class="groups">
@@ -253,10 +255,28 @@
                 </div>
               </div>
             </div>
+            <div class="group" data-cat="maintenance">
+              <h2>Maintenance</h2>
+              <div id="maintenance-rows" class="card rows"></div>
+            </div>
+            <div class="group" data-cat="about">
+              <h2>About</h2>
+              <div id="about-rows" class="card rows">
+                <div class="row fixed">
+                  <div class="label">
+                    <label for="check-updates">Look for updates when the app starts</label>
+                    <span>Asks GitHub whether a newer version of this app exists. Nothing is downloaded until you ask</span>
+                  </div>
+                  <input id="check-updates" type="checkbox" class="switch" role="switch" data-setting="check_updates" />
+                </div>
+              </div>
+            </div>
             <p id="settings-none" class="muted" hidden>No settings match your search.</p>
             <p id="settings-error" class="error" role="alert" hidden></p>
           </div>
         </div>
+        <dialog id="remove-dialog" aria-label="Remove the Windows machine"></dialog>
+        <dialog id="update-dialog" aria-label="Update WinApps-Manager"></dialog>
       </section>
 
       <section class="page" id="setup" role="tabpanel" aria-labelledby="tab-setup" hidden>
@@ -280,6 +300,9 @@
         </div>
       </section>
     </main>
+
+    <!-- Opens over any page: the WinApps service can be found out of date on the Machine page, the Apps page, anywhere. -->
+    <dialog id="guest-dialog" aria-label="Update the WinApps service"></dialog>
 
     <!-- The app icon (src-tauri/icons/icon.svg), drawn once and reused. -->
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">

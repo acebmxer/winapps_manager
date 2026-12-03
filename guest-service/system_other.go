@@ -33,3 +33,9 @@ func (otherSystem) ScanApps() ([]RawApp, error) {
 func (otherSystem) FileIcon(string) ([]byte, error) {
 	return nil, errors.New("icons can only be drawn on Windows")
 }
+
+func (otherSystem) ApplyUpdate([]byte) error {
+	return errors.New("the guest service can only be updated on Windows")
+}
+
+func cleanUpAfterUpdate() {}

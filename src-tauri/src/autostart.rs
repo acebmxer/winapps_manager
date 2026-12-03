@@ -77,7 +77,12 @@ fn set_entry(file: &Path, on: bool, program: &str) -> Result<(), String> {
 
 /// Whether the app was started by the autostart entry.
 pub fn requested() -> bool {
-    std::env::args().skip(1).any(|a| a == FLAG)
+    in_args(std::env::args().skip(1))
+}
+
+/// Whether `args` hold the autostart flag.
+pub fn in_args(mut args: impl Iterator<Item = String>) -> bool {
+    args.any(|a| a == FLAG)
 }
 
 /// Starts the machine if it is stopped, gives it the kept USB devices, and

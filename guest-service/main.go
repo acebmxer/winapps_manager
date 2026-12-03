@@ -45,11 +45,19 @@ func main() {
 	if err != nil {
 		log.Fatalf("cannot start: %v", err)
 	}
+	cleanUpAfterUpdate()
+	server := NewServer(token, version, newSystem())
+	if self, err := os.Executable(); err == nil {
+		if hash, err := fileHash(self); err == nil {
+			server.WithExecutableHash(hash)
+		}
+	}
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           NewServer(token, version, newSystem()).Handler(),
+		Handler:           server.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
+		// An update sends the whole program in one request.
+		ReadTimeout: 60 * time.Second,
 		// Listing the apps takes a few seconds on a machine with many.
 		WriteTimeout: 120 * time.Second,
 	}

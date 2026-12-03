@@ -53,9 +53,10 @@ size.*
 > sign in, sets display scaling, monitors and your own FreeRDP options, and
 > shows your `winapps.conf`; Apps lists the programs in Windows' Start menu and its
 > Store apps, lets you add your own, and opens each in its own window (Settings
-> sets how large those windows are). Resetting the machine, updating the
-> program inside Windows and the packages for other distros are not built
-> yet. The install steps were
+> sets how large those windows are); Settings also removes the machine,
+> shows the version and looks for a newer one. The small program inside
+> Windows is updated by the app. The packages for other distros are not
+> tested yet. The install steps were
 > proven with a real Windows 11 download in a test container; the wizard in
 > the running app has not been tried yet.
 
@@ -66,7 +67,7 @@ with its own look:
 
 - Install Windows (10 or 11, your own ISO, or a different language) in a
   Podman container, choosing the CPU cores, RAM, disk size and user name.
-- Start, stop, restart, pause and reset the Windows machine, and start it
+- Start, stop, restart, pause and remove the Windows machine, and start it
   with your computer.
 - Show every Windows app (including Store apps), launch them as normal Linux
   windows, add your own, and sort, filter and search them.
@@ -74,6 +75,9 @@ with its own look:
 - Share a Linux folder with Windows, pass USB devices and smart cards through,
   scale the display, use several monitors, and add your own FreeRDP options.
 - Keep `winapps.conf` in step so the command-line WinApps keeps working.
+- Look for a newer version of itself on GitHub and install it (the files are
+  checked against the release's signature first), and keep the small program
+  inside Windows up to date.
 
 ## Requirements
 

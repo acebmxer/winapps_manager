@@ -5,45 +5,9 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorText, type App, type AppsView } from "./api";
 import { iconFor, isIcon } from "./icon";
 import { machineState } from "./machine";
-import { el } from "./ui";
+import { ask, button, el, field, textInput } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-
-/** Shows `dialog` and resolves with what `finish` was given (null when it was closed with Escape). */
-function ask<T>(dialog: HTMLDialogElement, fill: (finish: (result: T | null) => void) => void): Promise<T | null> {
-  return new Promise((resolve) => {
-    let result: T | null = null;
-    fill((r) => {
-      result = r;
-      dialog.close();
-    });
-    dialog.addEventListener("close", () => resolve(result), { once: true });
-    dialog.showModal();
-  });
-}
-
-function field(label: string, input: HTMLElement, hint?: string): HTMLElement {
-  const box = el("label", "field");
-  box.append(el("span", "name", label), input);
-  if (hint) box.append(el("span", "hint", hint));
-  return box;
-}
-
-function textInput(value: string, placeholder = ""): HTMLInputElement {
-  const input = el("input");
-  input.type = "text";
-  input.value = value;
-  input.placeholder = placeholder;
-  input.autocomplete = "off";
-  input.spellcheck = false;
-  return input;
-}
-
-function button(label: string, className = "btn"): HTMLButtonElement {
-  const b = el("button", className, label);
-  b.type = "button";
-  return b;
-}
 
 const PICTURE_TYPES = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
 

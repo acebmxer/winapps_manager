@@ -91,6 +91,8 @@ export interface WindowsInfo {
 export interface MachineInfo {
   runtime: string | null;
   guest_version: string | null;
+  /** False when the WinApps service in Windows is not the one this app carries; null when that cannot be told. */
+  guest_current: boolean | null;
   windows: WindowsInfo | null;
 }
 
@@ -168,6 +170,29 @@ export interface UsbView {
   rule_file: string;
 }
 
+export interface GuestUpdateResult {
+  outcome: "current" | "updated" | "manual";
+  /** Why it has to be done by hand. */
+  detail: string;
+}
+
+export interface ManualGuestUpdate {
+  /** Where Windows sees the files. */
+  folder: string;
+  /** What to type in a PowerShell window opened as administrator. */
+  command: string;
+  host_folder: string;
+}
+
+export interface AppUpdate {
+  version: string;
+  notes: string;
+  page: string;
+  can_install: boolean;
+  /** How the update would be installed, or why it cannot be from here. */
+  note: string;
+}
+
 export type MachineAction = "start" | "stop" | "restart" | "pause" | "unpause";
 
 export const api = {
@@ -208,6 +233,14 @@ export const api = {
   setAutostart: (on: boolean) => invoke<void>("set_autostart", { on }),
   winappsConf: () => invoke<WinappsConf>("get_winapps_conf"),
   previewWinappsSync: () => invoke<Change[]>("preview_winapps_sync"),
+  machineRemove: (deleteData: boolean) => invoke<void>("machine_remove", { deleteData }),
+  guestUpdate: () => invoke<GuestUpdateResult>("guest_update"),
+  guestUpdateFiles: () => invoke<ManualGuestUpdate>("guest_update_files"),
+  appVersion: () => invoke<string>("app_version"),
+  checkUpdate: () => invoke<AppUpdate | null>("check_update"),
+  installUpdate: (version: string) => invoke<void>("install_update", { version }),
+  cancelUpdate: () => invoke<void>("cancel_update"),
+  openProjectPage: (url: string) => invoke<void>("open_project_page", { url }),
   syncWinappsConf: () => invoke<Change[]>("sync_winapps_conf"),
 };
 

@@ -7,6 +7,7 @@
 //! is reported and left alone.
 
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use serde::Serialize;
@@ -31,7 +32,7 @@ impl Podman {
 
     /// Runs `podman <args>`. `password` goes into the `PASSWORD` environment
     /// variable of that one process, for `-e PASSWORD` to pick up.
-    fn run(&self, args: &[&str], password: Option<&str>) -> Result<Output, String> {
+    pub(crate) fn run(&self, args: &[&str], password: Option<&str>) -> Result<Output, String> {
         let mut cmd = Command::new(&self.program);
         cmd.args(args).stdin(Stdio::null());
         if let Some(p) = password {
@@ -323,20 +324,47 @@ pub async fn machine_unpause(app: AppHandle) -> Result<(), String> {
     logged(app, "unpause").await
 }
 
-/// Removes the container, the saved settings and the password in the keyring.
-/// The install folder (the Windows disk) stays where it is.
+/// The container and, when asked, the Windows disk and setup files of the
+/// machine described by `saved`. A machine whose container is already gone is
+/// not an error, so a removal that stopped halfway can be run again.
+fn take_away(podman: &Podman, saved: Option<&MachineConfig>, delete_data: bool) -> Result<(), String> {
+    if status(podman).state != "none" {
+        remove(podman)?;
+    }
+    match saved {
+        Some(cfg) if delete_data => crate::maintenance::delete_data(Path::new(&cfg.install_dir)),
+        _ => Ok(()),
+    }
+}
+
+/// Removes the container, the saved settings, the password in the keyring and
+/// the list of apps read from Windows. With `delete_data` the Windows disk and
+/// setup files in the install folder go too; without it they stay, and a new
+/// machine set up in the same folder starts from them. `winapps.conf` and the
+/// shared folder are never touched.
 #[tauri::command]
-pub async fn machine_remove(app: AppHandle) -> Result<(), String> {
-    background(move || {
-        let saved = machine::load(&app).ok().flatten();
-        remove(&Podman::new())?;
-        machine::forget(&app)?;
-        if let Some(cfg) = saved.filter(|c| c.keyring) {
-            crate::secret::forget(&cfg.username)?;
+pub async fn machine_remove(app: AppHandle, delete_data: bool) -> Result<(), String> {
+    let result = background({
+        let app = app.clone();
+        move || {
+            let saved = machine::load(&app).ok().flatten();
+            take_away(&Podman::new(), saved.as_ref(), delete_data)?;
+            machine::forget(&app)?;
+            if let Some(cfg) = saved.filter(|c| c.keyring) {
+                crate::secret::forget(&cfg.username)?;
+            }
+            crate::apps::forget_list(&app)
         }
-        Ok(())
     })
-    .await
+    .await;
+    match &result {
+        Ok(()) => crate::applog::record(
+            &app,
+            if delete_data { "Machine: removed, with its Windows disk" } else { "Machine: removed, Windows disk kept" },
+        ),
+        Err(e) => crate::applog::record(&app, &format!("Machine: remove failed: {e}")),
+    }
+    result
 }
 
 #[cfg(test)]
@@ -478,6 +506,55 @@ mod tests {
         }
         remove(&f.podman).unwrap();
         assert_eq!(f.calls().last().map(String::as_str), Some("rm --force --time 120 winapps-manager"));
+    }
+
+    fn install_folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wam-take-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("winapps/storage")).unwrap();
+        std::fs::create_dir_all(dir.join("winapps/oem")).unwrap();
+        std::fs::write(dir.join("winapps/storage/data.img"), "disk").unwrap();
+        dir.join("winapps")
+    }
+
+    #[test]
+    fn removing_the_machine_removes_the_container_and_keeps_the_disk_unless_asked() {
+        let f = Fake::new("take-keep");
+        f.running(true);
+        let install = install_folder("keep");
+        take_away(&f.podman, Some(&cfg(&install)), false).unwrap();
+        assert_eq!(f.calls().last().map(String::as_str), Some("rm --force --time 120 winapps-manager"));
+        assert!(install.join("storage/data.img").exists(), "the disk stays");
+        take_away(&f.podman, Some(&cfg(&install)), true).unwrap();
+        assert!(!install.exists(), "the disk goes when asked");
+        std::fs::remove_dir_all(install.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_machine_whose_container_is_gone_can_still_have_its_disk_deleted() {
+        let f = Fake::new("take-gone");
+        let install = install_folder("gone");
+        take_away(&f.podman, Some(&cfg(&install)), true).unwrap();
+        assert!(f.calls().iter().all(|c| c.starts_with("container ")), "{:?}", f.calls());
+        assert!(!install.exists());
+        // Nothing saved and nothing in Podman: nothing to do, and no error.
+        take_away(&f.podman, None, true).unwrap();
+        std::fs::remove_dir_all(install.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_deleted_when_the_container_cannot_be_removed() {
+        let f = Fake::new("take-fail");
+        f.running(true);
+        f.set("fail", "");
+        let install = install_folder("fail");
+        assert_eq!(take_away(&f.podman, Some(&cfg(&install)), true), Err("it broke".to_string()));
+        assert!(install.join("storage/data.img").exists());
+        // A container this app did not create is left alone, and so is the disk.
+        f.running(false);
+        assert!(take_away(&f.podman, Some(&cfg(&install)), true).is_err());
+        assert!(install.join("storage/data.img").exists());
+        std::fs::remove_dir_all(install.parent().unwrap()).unwrap();
     }
 
     #[test]

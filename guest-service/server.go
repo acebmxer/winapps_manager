@@ -39,6 +39,10 @@ type System interface {
 	// FileIcon draws the icon of the program at a path (a PNG), or returns
 	// nothing when the file has none.
 	FileIcon(path string) ([]byte, error)
+	// ApplyUpdate puts a new copy of this program (a Windows executable) in
+	// place of the running one and arranges for it to be started once this one
+	// has exited.
+	ApplyUpdate(exe []byte) error
 }
 
 // Server answers the app on the host. Every route needs the token.
@@ -46,6 +50,11 @@ type Server struct {
 	token   string
 	version string
 	system  System
+	// exeHash is the SHA-256 of the running program, reported by /version so
+	// the host can tell whether it is the copy the app carries.
+	exeHash string
+	// exit ends the program after an update was put in place.
+	exit func()
 
 	// The last scan of the Start menu. Scanning takes seconds, so it is done
 	// when the host asks for a fresh one, and the answer is kept.
@@ -59,7 +68,13 @@ type Server struct {
 }
 
 func NewServer(token, version string, system System) *Server {
-	return &Server{token: token, version: version, system: system}
+	return &Server{token: token, version: version, system: system, exit: exitSoon}
+}
+
+// WithExecutableHash records the hash of the running program for /version.
+func (s *Server) WithExecutableHash(hash string) *Server {
+	s.exeHash = hash
+	return s
 }
 
 // Handler returns the routes, each behind the token check.
@@ -74,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /apps", s.appsRoute)
 	mux.HandleFunc("GET /icon", s.icon)
 	mux.HandleFunc("GET /icon/file", s.fileIcon)
+	mux.HandleFunc("POST /update", s.updateRoute)
 	return s.authenticated(mux)
 }
 
@@ -113,7 +129,11 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) versionRoute(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"version": s.version})
+	answer := map[string]string{"version": s.version}
+	if s.exeHash != "" {
+		answer["sha256"] = s.exeHash
+	}
+	writeJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {

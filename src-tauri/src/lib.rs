@@ -5,14 +5,17 @@ mod autostart;
 mod change;
 mod checks;
 mod guest;
+mod guest_update;
 mod install;
 mod live;
 mod machine;
+mod maintenance;
 mod oem;
 mod podman;
 mod rdp_args;
 mod secret;
 mod settings;
+mod update;
 mod usb;
 mod winapps_conf;
 mod window_state;
@@ -39,7 +42,21 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        // A second start of the app (from the menu, or at sign-in while it is
+        // open) brings the open window forward instead of opening another.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // The sign-in entry is not a person opening the app: leave the window as it is.
+            if autostart::in_args(args.into_iter()) {
+                return;
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
+        .manage(std::sync::Arc::new(update::UpdateState::default()))
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 window_state::restore(&window);
@@ -78,6 +95,13 @@ pub fn run() {
             live::container_log,
             live::sync_clock,
             live::open_desktop,
+            guest_update::guest_update,
+            guest_update::guest_update_files,
+            update::app_version,
+            update::check_update,
+            update::install_update,
+            update::cancel_update,
+            update::open_project_page,
             apps::apps_load,
             apps::apps_refresh,
             apps::app_launch,

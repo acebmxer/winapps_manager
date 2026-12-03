@@ -8,6 +8,10 @@ import { renderWinapps } from "./winapps";
 import { loadSettings, onSettings, saveSettings, settings, type Settings } from "./prefs";
 import { openDevices, startDevicesPage } from "./devices";
 import { renderMachineSettings } from "./machine_settings";
+import { renderMaintenance } from "./maintenance";
+import { checkForUpdate, renderAbout } from "./about";
+import { updateGuest } from "./guest_update";
+import { onGuestOutdated } from "./live";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -24,6 +28,8 @@ const onShow: Record<string, () => void> = {
   "tab-settings": () => {
     void renderMachineSettings();
     void renderWinapps();
+    void renderMaintenance();
+    void renderAbout();
   },
   "tab-logs": openLogs,
 };
@@ -159,9 +165,12 @@ async function start() {
   applyTheme(settings.theme);
   fillAppScale();
   showSettings();
+  // A failed check at start-up stays quiet: having no network is normal.
+  if (settings.check_updates) void checkForUpdate(false);
 }
 
 onSettings(showSettings);
+onGuestOutdated(() => void updateGuest());
 startMachinePage();
 startLogsPage();
 startAppsPage();

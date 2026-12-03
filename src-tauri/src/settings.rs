@@ -40,6 +40,9 @@ pub struct Settings {
     /// Draw this app's own pages without movement.
     #[serde(default)]
     pub(crate) reduce_motion: bool,
+    /// Look for a newer version of this app (on GitHub) when it starts.
+    #[serde(default = "yes")]
+    pub(crate) check_updates: bool,
 }
 
 /// Application scaling can be anything FreeRDP takes for `/scale-desktop`.
@@ -74,6 +77,7 @@ impl Default for Settings {
             advanced: false,
             experimental: false,
             reduce_motion: false,
+            check_updates: true,
         }
     }
 }
@@ -188,6 +192,9 @@ mod tests {
         let d = Settings::default();
         assert_eq!((d.display_scale, d.multi_monitor.as_str(), d.smartcard, d.rdp_monitoring), (100, "none", false, true));
         assert!(!d.advanced && !d.experimental && !d.reduce_motion && d.freerdp_args.is_empty());
+        assert!(d.check_updates, "on unless the person turns it off");
+        assert!(parse(r#"{"theme": "dark"}"#).check_updates, "a file from before this setting");
+        assert!(!parse(r#"{"check_updates": false}"#).check_updates);
         for good in [100, 140, 180] {
             assert!(Settings { display_scale: good, ..Settings::default() }.validate().is_ok(), "{good}");
         }

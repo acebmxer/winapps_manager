@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeSystem struct {
@@ -26,6 +29,15 @@ type fakeSystem struct {
 	// icon is what drawing a file's icon returns; iconPaths records the paths asked for.
 	icon      []byte
 	iconPaths *[]string
+	// updates records the programs ApplyUpdate was given.
+	updates *[][]byte
+}
+
+func (f fakeSystem) ApplyUpdate(exe []byte) error {
+	if f.updates != nil {
+		*f.updates = append(*f.updates, exe)
+	}
+	return f.err
 }
 
 func (f fakeSystem) Metrics() (Metrics, error)   { return f.metrics, f.err }
@@ -469,5 +481,133 @@ func TestTheScriptsAreJoinedInTheOrderTheyNeed(t *testing.T) {
 	order(fileIconFullScript, "function Get-IconFromFile", "WAM_ICON_PATH")
 	if strings.Contains(fileIconFullScript, "Get-StoreApps") {
 		t.Error("drawing one icon does not need the Store scan")
+	}
+}
+
+func sha(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// postUpdate sends `body` to /update with the given hash header.
+func postUpdate(t *testing.T, s *Server, auth, hash string, body []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/update", bytes.NewReader(body))
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	if hash != "" {
+		req.Header.Set("X-Sha256", hash)
+	}
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func updateServer(system fakeSystem) (*Server, chan struct{}) {
+	exited := make(chan struct{}, 1)
+	s := NewServer(token, "1", system)
+	s.exit = func() { exited <- struct{}{} }
+	return s, exited
+}
+
+func TestAnUpdateIsAppliedThenTheProgramExits(t *testing.T) {
+	var got [][]byte
+	s, exited := updateServer(fakeSystem{updates: &got})
+	exe := []byte("MZ a new program")
+	rec := postUpdate(t, s, "Bearer "+token, sha(exe), exe)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"updating":true`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if len(got) != 1 || !bytes.Equal(got[0], exe) {
+		t.Errorf("ApplyUpdate was given %q", got)
+	}
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Error("the program did not exit after the update")
+	}
+}
+
+func TestAnUpdateNeedsTheToken(t *testing.T) {
+	var got [][]byte
+	s, _ := updateServer(fakeSystem{updates: &got})
+	exe := []byte("MZ x")
+	if rec := postUpdate(t, s, "", sha(exe), exe); rec.Code != http.StatusUnauthorized || len(got) != 0 {
+		t.Errorf("%d, applied %d", rec.Code, len(got))
+	}
+}
+
+func TestABadUpdateIsRefusedAndNothingIsApplied(t *testing.T) {
+	var got [][]byte
+	s, exited := updateServer(fakeSystem{updates: &got})
+	exe := []byte("MZ good")
+	other := []byte("MZ other")
+	for name, c := range map[string]struct {
+		hash string
+		body []byte
+	}{
+		"no hash":             {"", exe},
+		"short hash":          {"abc", exe},
+		"a different program": {sha(other), exe},
+		"not a program":       {sha([]byte("text")), []byte("text")},
+		"empty":               {sha(nil), nil},
+	} {
+		if rec := postUpdate(t, s, "Bearer "+token, c.hash, c.body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", name, rec.Code)
+		}
+	}
+	if len(got) != 0 {
+		t.Errorf("applied %d times", len(got))
+	}
+	select {
+	case <-exited:
+		t.Error("the program exited after a refused update")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestAnUpdateTooLargeIsRefused(t *testing.T) {
+	s, _ := updateServer(fakeSystem{})
+	big := append([]byte("MZ"), make([]byte, maxUpdate)...)
+	if rec := postUpdate(t, s, "Bearer "+token, sha(big), big); rec.Code != http.StatusBadRequest {
+		t.Errorf("%d", rec.Code)
+	}
+}
+
+func TestAFailedUpdateIs500AndTheProgramKeepsRunning(t *testing.T) {
+	s, exited := updateServer(fakeSystem{err: errors.New("disk full")})
+	exe := []byte("MZ x")
+	if rec := postUpdate(t, s, "Bearer "+token, sha(exe), exe); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "disk full") {
+		t.Errorf("%d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-exited:
+		t.Error("the program exited after a failed update")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestVersionReportsTheProgramsHash(t *testing.T) {
+	s := NewServer(token, "1.2.3", fakeSystem{})
+	if body := get(t, s, "/version", "Bearer "+token).Body.String(); strings.Contains(body, "sha256") {
+		t.Errorf("a hash without being given one: %s", body)
+	}
+	s.WithExecutableHash("abc123")
+	if body := get(t, s, "/version", "Bearer "+token).Body.String(); !strings.Contains(body, `"sha256":"abc123"`) || !strings.Contains(body, `"version":"1.2.3"`) {
+		t.Errorf("%s", body)
+	}
+}
+
+func TestFileHash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.exe")
+	if err := os.WriteFile(path, []byte("MZ x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := fileHash(path); err != nil || got != sha([]byte("MZ x")) {
+		t.Errorf("%q %v", got, err)
+	}
+	if _, err := fileHash(path + ".missing"); err == nil {
+		t.Error("a missing file has no hash")
 	}
 }

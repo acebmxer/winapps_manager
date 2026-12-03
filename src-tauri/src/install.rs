@@ -1,0 +1,684 @@
+//! Installs the Windows machine: the work behind the wizard's last step.
+//!
+//! It runs on its own thread and keeps a status (a list of steps and the
+//! latest log lines) that the window reads once a second. Steps:
+//! download the container image, prepare the folders and OEM files, create and
+//! start the container, wait while Windows installs itself, wait for the guest
+//! service inside Windows to answer, then keep the settings, the password and
+//! winapps.conf. The machine counts as installed only when the guest service
+//! answers with the machine's own token.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+use crate::machine::{self, MachineConfig, CUSTOM_EDITION, IMAGE};
+use crate::podman::{self, Podman};
+use crate::{guest, oem, secret, winapps_conf};
+
+/// The longest the install waits for the guest service to answer: Windows
+/// downloads, installs itself, signs in once and runs the OEM script first.
+const WINDOWS_WAIT: Duration = Duration::from_secs(3 * 60 * 60);
+/// How often the container is looked at while Windows installs.
+const POLL: Duration = Duration::from_secs(3);
+const LOG_KEPT: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepState {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Step {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub state: StepState,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallStatus {
+    /// An install is in progress.
+    pub running: bool,
+    /// The last install finished without error.
+    pub done: bool,
+    pub error: Option<String>,
+    pub steps: Vec<Step>,
+    /// The latest lines of what Podman and Windows printed.
+    pub log: Vec<String>,
+    /// Where the machine's screen can be watched in a browser, once it runs.
+    pub browser_url: Option<String>,
+}
+
+const STEPS: [(&str, &str); 7] = [
+    ("pull", "Download the Windows container image"),
+    ("prepare", "Prepare the install folder"),
+    ("create", "Create the container"),
+    ("start", "Start the container"),
+    ("windows", "Install Windows and the WinApps service in it"),
+    ("unmount", "Remove the ISO file from the container"),
+    ("finish", "Save the settings, password and winapps.conf"),
+];
+
+impl InstallStatus {
+    fn idle() -> Self {
+        InstallStatus { running: false, done: false, error: None, steps: Vec::new(), log: Vec::new(), browser_url: None }
+    }
+
+    fn started() -> Self {
+        let steps = STEPS.iter().map(|(id, title)| Step { id, title, state: StepState::Waiting, detail: String::new() }).collect();
+        InstallStatus { running: true, done: false, error: None, steps, log: Vec::new(), browser_url: None }
+    }
+}
+
+static STATUS: Mutex<Option<InstallStatus>> = Mutex::new(None);
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+fn with_status<T>(f: impl FnOnce(&mut InstallStatus) -> T) -> T {
+    let mut guard = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(InstallStatus::idle))
+}
+
+fn set_step(id: &str, state: StepState, detail: &str) {
+    with_status(|s| {
+        if let Some(step) = s.steps.iter_mut().find(|st| st.id == id) {
+            step.state = state;
+            step.detail = detail.to_string();
+        }
+    });
+}
+
+fn log_line(line: &str) {
+    let line = line.trim_end();
+    if line.is_empty() {
+        return;
+    }
+    with_status(|s| {
+        s.log.push(line.to_string());
+        let extra = s.log.len().saturating_sub(LOG_KEPT);
+        s.log.drain(..extra);
+    });
+}
+
+fn cancelled() -> bool {
+    CANCEL.load(Ordering::SeqCst)
+}
+
+/// What the wizard collected.
+pub struct Plan {
+    pub config: MachineConfig,
+    pub password: String,
+    /// A Windows ISO the user chose (edition `custom`).
+    pub iso: Option<PathBuf>,
+}
+
+impl Plan {
+    fn validate(&self) -> Result<(), String> {
+        self.config.validate()?;
+        if self.password.is_empty() {
+            return Err("The Windows password cannot be empty".to_string());
+        }
+        match (&self.iso, self.config.edition == CUSTOM_EDITION) {
+            (Some(iso), true) => {
+                let is_iso = iso.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"));
+                if !iso.is_absolute() || !iso.is_file() || !is_iso {
+                    return Err(format!("{} is not an ISO file", iso.display()));
+                }
+                if iso.display().to_string().contains([':', ',']) {
+                    return Err("The ISO file's path cannot contain : or ,".to_string());
+                }
+                Ok(())
+            }
+            (None, true) => Err("Choose the ISO file to install from".to_string()),
+            (Some(_), false) => Err("An ISO file only goes with the custom edition".to_string()),
+            (None, false) => Ok(()),
+        }
+    }
+}
+
+/// The parts of the outside world the install needs, so tests can stand in.
+pub trait World {
+    fn podman(&self) -> &Podman;
+    fn guest_exe(&self) -> Result<PathBuf, String>;
+    fn guest_healthy(&self, port: u16, token: &str) -> bool;
+    /// Saves the settings, the password and winapps.conf.
+    fn keep(&self, config: &MachineConfig, password: &str) -> Result<String, String>;
+    fn sleep(&self, d: Duration);
+    /// How long to wait for Windows before giving up.
+    fn give_up_after(&self) -> Duration;
+}
+
+/// The last line worth showing as progress.
+fn latest_progress(log: &str) -> String {
+    log.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string()
+}
+
+fn fail(step: &str, message: impl Into<String>) -> String {
+    let message = message.into();
+    set_step(step, StepState::Failed, &message);
+    message
+}
+
+/// The whole install. Returns the error that stopped it, if any.
+pub fn run(world: &dyn World, plan: &Plan) -> Result<(), String> {
+    plan.validate()?;
+    let podman = world.podman();
+    let mut config = plan.config.clone();
+    config.guest_token = oem::new_token()?;
+    config.keyring = false;
+    let install_dir = PathBuf::from(&config.install_dir);
+
+    // 1. The image.
+    set_step("pull", StepState::Running, "");
+    if podman.image_exists(IMAGE) {
+        set_step("pull", StepState::Skipped, "Already downloaded");
+    } else {
+        podman.pull(IMAGE, &mut |line| log_line(line)).map_err(|e| fail("pull", e))?;
+        set_step("pull", StepState::Done, "");
+    }
+    if cancelled() {
+        return Err("Cancelled".to_string());
+    }
+
+    // 2. Folders and OEM files.
+    set_step("prepare", StepState::Running, "");
+    let exe = world.guest_exe().map_err(|e| fail("prepare", e))?;
+    config.create_dirs().map_err(|e| fail("prepare", e))?;
+    oem::write(&install_dir, &exe, &config.guest_token).map_err(|e| fail("prepare", e))?;
+    set_step("prepare", StepState::Done, &config.install_dir);
+
+    // 3. The container.
+    set_step("create", StepState::Running, "");
+    podman::create(podman, &config, &plan.password, plan.iso.as_deref()).map_err(|e| fail("create", e))?;
+    set_step("create", StepState::Done, "");
+
+    // 4. Start.
+    set_step("start", StepState::Running, "");
+    podman::act(podman, "start").map_err(|e| fail("start", e))?;
+    with_status(|s| s.browser_url = Some(machine::browser_url(config.web_port)));
+    set_step("start", StepState::Done, "");
+
+    // 5. Windows installs itself (the long part) and its OEM script starts the
+    // guest service; the install is done when that answers with our token.
+    // dockur's "Windows started successfully" line comes at the first boot of the
+    // installer, so it says nothing about being finished.
+    set_step("windows", StepState::Running, "Starting");
+    wait_for_guest(world, &config)?;
+    set_step("windows", StepState::Done, "");
+
+    // 6. A custom ISO goes away again: the container is made anew without it.
+    if plan.iso.is_some() {
+        set_step("unmount", StepState::Running, "");
+        remount_without_iso(world, &config, &plan.password).map_err(|e| fail("unmount", e))?;
+        set_step("unmount", StepState::Done, "");
+    } else {
+        set_step("unmount", StepState::Skipped, "No ISO file was used");
+    }
+
+    // 7. Keep everything.
+    set_step("finish", StepState::Running, "");
+    let note = world.keep(&config, &plan.password).map_err(|e| fail("finish", e))?;
+    oem::remove_token(&install_dir);
+    set_step("finish", StepState::Done, &note);
+    Ok(())
+}
+
+fn wait_for_guest(world: &dyn World, config: &MachineConfig) -> Result<(), String> {
+    let limit = world.give_up_after();
+    let mut waited = Duration::ZERO;
+    loop {
+        if cancelled() {
+            return Err("Cancelled".to_string());
+        }
+        if world.guest_healthy(config.guest_port, &config.guest_token) {
+            return Ok(());
+        }
+        let status = podman::status(world.podman());
+        let log = world.podman().logs_tail(40);
+        with_status(|s| s.log = log.lines().map(str::to_string).collect());
+        if !matches!(status.state, "running" | "created" | "busy") {
+            let tail: Vec<&str> = log.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+            return Err(fail("windows", format!("The container stopped before Windows was ready ({}). {}", status.state, tail.join(" "))));
+        }
+        if waited >= limit {
+            return Err(fail(
+                "windows",
+                "Windows did not finish setting up in time, or the WinApps service in it did not answer. Open the machine in the browser view to see what Windows shows.",
+            ));
+        }
+        set_step("windows", StepState::Running, &latest_progress(&log));
+        world.sleep(POLL);
+        waited += POLL;
+    }
+}
+
+/// Stops the machine, removes the container and makes it again without the ISO
+/// file mounted (the Windows disk in the install folder stays), then starts it.
+fn remount_without_iso(world: &dyn World, config: &MachineConfig, password: &str) -> Result<(), String> {
+    let podman = world.podman();
+    podman::act(podman, "stop")?;
+    podman::remove(podman)?;
+    podman::create(podman, config, password, None)?;
+    podman::act(podman, "start")?;
+    wait_for_guest(world, config)
+}
+
+// ---- The real world --------------------------------------------------------
+
+struct Real {
+    app: AppHandle,
+    podman: Podman,
+}
+
+impl World for Real {
+    fn podman(&self) -> &Podman {
+        &self.podman
+    }
+
+    fn guest_exe(&self) -> Result<PathBuf, String> {
+        let dir = self.app.path().resource_dir().map_err(|e| format!("Cannot find the app's files: {e}"))?;
+        let exe = oem::guest_exe_path(&dir);
+        if exe.is_file() {
+            Ok(exe)
+        } else {
+            Err(format!(
+                "The WinApps service program is missing from this build ({}). Build it with scripts/build-guest.sh.",
+                exe.display()
+            ))
+        }
+    }
+
+    fn guest_healthy(&self, port: u16, token: &str) -> bool {
+        guest::healthy(port, token)
+    }
+
+    /// Saves the machine, puts the password in the keyring (or in winapps.conf
+    /// when there is no keyring) and updates winapps.conf.
+    fn keep(&self, config: &MachineConfig, password: &str) -> Result<String, String> {
+        let mut config = config.clone();
+        let note = match secret::available().and_then(|_| secret::store(&config.username, password)) {
+            Ok(()) => {
+                config.keyring = true;
+                "Password saved in the desktop keyring".to_string()
+            }
+            Err(why) => format!("{why}; the password is kept in winapps.conf instead"),
+        };
+        machine::store(&self.app, &config)?;
+        let program = secret::own_program();
+        winapps_conf::sync(&config, &program)?;
+        if !config.keyring {
+            winapps_conf::set_password(password)?;
+        }
+        Ok(note)
+    }
+
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+
+    fn give_up_after(&self) -> Duration {
+        WINDOWS_WAIT
+    }
+}
+
+fn finish(result: Result<(), String>) {
+    with_status(|s| {
+        s.running = false;
+        match result {
+            Ok(()) => s.done = true,
+            Err(e) => s.error = Some(e),
+        }
+    });
+}
+
+/// Starts an install on its own thread. Only one runs at a time, and not while
+/// a machine exists.
+#[tauri::command]
+pub fn install_start(app: AppHandle, config: MachineConfig, password: String, iso: Option<String>) -> Result<(), String> {
+    let plan = Plan { config, password, iso: iso.map(PathBuf::from) };
+    plan.validate()?;
+    if machine::load(&app)?.is_some() {
+        return Err("There is already a Windows machine. Remove it first to set up another.".to_string());
+    }
+    {
+        let mut guard = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|s| s.running) {
+            return Err("An install is already running".to_string());
+        }
+        *guard = Some(InstallStatus::started());
+    }
+    CANCEL.store(false, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let world = Real { app, podman: Podman::new() };
+        let result = run(&world, &plan);
+        if let Err(e) = &result {
+            if cancelled() {
+                // Cancelled: take away the container this install made.
+                let _ = podman::remove(&world.podman);
+            } else {
+                log_line(e);
+            }
+        }
+        finish(result);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn install_status() -> InstallStatus {
+    with_status(|s| s.clone())
+}
+
+/// Stops an install that is running and removes the container it made. The
+/// downloaded Windows files in the install folder are kept for the next try.
+#[tauri::command]
+pub fn install_cancel() {
+    CANCEL.store(true, Ordering::SeqCst);
+}
+
+/// Opens the browser view of the machine (its screen) in the desktop's browser:
+/// the address of the install in progress, else of the saved machine.
+#[tauri::command]
+pub fn open_browser_view(app: AppHandle) -> Result<(), String> {
+    let url = match with_status(|s| s.browser_url.clone()) {
+        Some(url) => url,
+        None => machine::browser_url(machine::load(&app)?.ok_or("There is no Windows machine yet")?.web_port),
+    };
+    std::process::Command::new("xdg-open")
+        .arg(&url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "xdg-open is not installed; open the address yourself".to_string()
+            } else {
+                format!("Could not open the browser: {e}")
+            }
+        })
+}
+
+/// Forgets a finished or failed install, so the setup page starts over.
+#[tauri::command]
+pub fn install_reset() {
+    with_status(|s| {
+        if !s.running {
+            *s = InstallStatus::idle();
+        }
+    });
+}
+
+/// Whether the folder can hold the machine: it exists as a folder or can be made, and is empty or ours.
+#[tauri::command]
+pub fn check_install_dir(dir: String) -> Result<(), String> {
+    let path = Path::new(&dir);
+    if !path.is_absolute() {
+        return Err("The install folder must be a full path".to_string());
+    }
+    if path.exists() && !path.is_dir() {
+        return Err("That path is a file, not a folder".to_string());
+    }
+    if path.is_dir() {
+        let entries: Vec<String> = std::fs::read_dir(path)
+            .map_err(|e| format!("Cannot read that folder: {e}"))?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let ours = ["storage", "oem"];
+        if entries.iter().any(|n| !ours.contains(&n.as_str())) {
+            return Err("That folder already holds other files. Choose an empty folder or one that does not exist yet.".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn the_latest_log_line_is_the_progress() {
+        assert_eq!(latest_progress("a\n\nb  \n\n"), "b");
+        assert_eq!(latest_progress(""), "");
+    }
+
+    fn plan(dir: &Path) -> Plan {
+        let config = MachineConfig { install_dir: dir.display().to_string(), ..MachineConfig::default_for("/x") };
+        Plan { config, password: "pw".into(), iso: None }
+    }
+
+    #[test]
+    fn plans_are_checked() {
+        let dir = std::env::temp_dir().join(format!("wam-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let iso = dir.join("win.iso");
+        std::fs::write(&iso, b"x").unwrap();
+        let txt = dir.join("win.txt");
+        std::fs::write(&txt, b"x").unwrap();
+
+        assert!(plan(&dir).validate().is_ok());
+        assert!(Plan { password: String::new(), ..plan(&dir) }.validate().is_err());
+        let custom = |iso: Option<PathBuf>| {
+            let mut p = plan(&dir);
+            p.config.edition = CUSTOM_EDITION.into();
+            p.iso = iso;
+            p
+        };
+        assert!(custom(Some(iso.clone())).validate().is_ok());
+        assert!(custom(None).validate().is_err());
+        assert!(custom(Some(txt)).validate().unwrap_err().contains("not an ISO"));
+        assert!(custom(Some(dir.join("missing.iso"))).validate().is_err());
+        assert!(Plan { iso: Some(iso), ..plan(&dir) }.validate().is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn install_folders_are_checked() {
+        let dir = std::env::temp_dir().join(format!("wam-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(check_install_dir("relative".into()).is_err());
+        assert!(check_install_dir(dir.display().to_string()).is_ok());
+        std::fs::create_dir_all(dir.join("storage")).unwrap();
+        assert!(check_install_dir(dir.display().to_string()).is_ok());
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        assert!(check_install_dir(dir.display().to_string()).unwrap_err().contains("other files"));
+        assert!(check_install_dir(dir.join("notes.txt").display().to_string()).unwrap_err().contains("file"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A pretend `podman` for the whole flow: remembers what it was asked,
+    /// and answers `container exists`, `inspect`, `logs` from queues.
+    struct Fake {
+        dir: PathBuf,
+        podman: Podman,
+        health: RefCell<VecDeque<bool>>,
+        kept: RefCell<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new(name: &str, with_exe: bool) -> Fake {
+            let dir = std::env::temp_dir().join(format!("wam-flow-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            if with_exe {
+                std::fs::write(dir.join("guest.exe"), b"MZ").unwrap();
+            }
+            // After a `create`, the container exists and `inspect` says "running".
+            let script = format!(
+                "echo \"$*\" >> {d}/calls\n\
+                 case \"$1 $2\" in\n\
+                 \"image exists\") exit 0 ;;\n\
+                 \"container exists\") [ -f {d}/made ] && exit 0 || exit 1 ;;\n\
+                 \"container inspect\") cat {d}/inspect ;;\n\
+                 \"logs --tail\") cat {d}/log ;;\n\
+                 esac\n\
+                 case \"$1\" in create) touch {d}/made ;; rm) rm -f {d}/made ;; esac\n\
+                 exit 0\n",
+                d = dir.display()
+            );
+            let path = dir.join("podman");
+            crate::test_support::write_script(&path, &script);
+            let f =
+                Fake { podman: Podman::with_program(&path), dir, health: RefCell::new(VecDeque::new()), kept: RefCell::new(Vec::new()) };
+            std::fs::write(f.dir.join("inspect"), r#"[{"Config":{"Labels":{"io.github.acebmxer.winapps-manager":"1"}},"State":{"Status":"running","ExitCode":0,"Error":""}}]"#).unwrap();
+            std::fs::write(f.dir.join("log"), "❯ Windows started successfully\n").unwrap();
+            f
+        }
+
+        fn calls(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.join("calls")).unwrap_or_default().lines().map(String::from).collect()
+        }
+    }
+
+    impl World for Fake {
+        fn podman(&self) -> &Podman {
+            &self.podman
+        }
+        fn guest_exe(&self) -> Result<PathBuf, String> {
+            let exe = self.dir.join("guest.exe");
+            if exe.is_file() {
+                Ok(exe)
+            } else {
+                Err("The WinApps service program is missing".to_string())
+            }
+        }
+        fn guest_healthy(&self, _port: u16, _token: &str) -> bool {
+            self.health.borrow_mut().pop_front().unwrap_or(true)
+        }
+        fn keep(&self, config: &MachineConfig, _password: &str) -> Result<String, String> {
+            self.kept.borrow_mut().push(config.guest_token.clone());
+            Ok("kept".to_string())
+        }
+        fn sleep(&self, _d: Duration) {}
+        fn give_up_after(&self) -> Duration {
+            Duration::from_secs(30)
+        }
+    }
+
+    fn step(id: &str) -> Step {
+        with_status(|s| s.steps.iter().find(|st| st.id == id).cloned().unwrap())
+    }
+
+    fn start_fresh() {
+        *STATUS.lock().unwrap() = Some(InstallStatus::started());
+        CANCEL.store(false, Ordering::SeqCst);
+    }
+
+    // The status is shared by the whole program, so the flow tests run one after another.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_full_install_goes_through_every_step() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let f = Fake::new("full", true);
+        start_fresh();
+        let p = plan(&f.dir.join("machine"));
+        // Not answering at first, as while Windows installs; then answering.
+        f.health.borrow_mut().extend([false, false, true, true]);
+        run(&f, &p).unwrap();
+        let calls = f.calls();
+        assert!(calls.iter().any(|c| c.starts_with("create ") && c.contains("-e PASSWORD")), "{calls:?}");
+        assert!(calls.iter().any(|c| c == "start winapps-manager"));
+        for id in ["pull", "prepare", "create", "start", "windows", "finish"] {
+            assert!(matches!(step(id).state, StepState::Done | StepState::Skipped), "{id}: {:?}", step(id));
+        }
+        assert_eq!(step("unmount").state, StepState::Skipped);
+        // The token went to the OEM folder, then to the settings, then out of the OEM folder.
+        assert_eq!(f.kept.borrow().len(), 1);
+        assert_eq!(f.kept.borrow()[0].len(), 64);
+        assert!(f.dir.join("machine/oem/setup.ps1").exists());
+        assert!(!f.dir.join("machine/oem/token.txt").exists());
+        std::fs::remove_dir_all(&f.dir).unwrap();
+    }
+
+    #[test]
+    fn a_custom_iso_is_unmounted_by_making_the_container_again() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let f = Fake::new("iso", true);
+        start_fresh();
+        let iso = f.dir.join("win.iso");
+        std::fs::write(&iso, b"x").unwrap();
+        let mut p = plan(&f.dir.join("machine"));
+        p.config.edition = CUSTOM_EDITION.into();
+        p.iso = Some(iso);
+        run(&f, &p).unwrap();
+        let creates: Vec<String> = f.calls().into_iter().filter(|c| c.starts_with("create ")).collect();
+        assert_eq!(creates.len(), 2);
+        assert!(creates[0].contains(":/custom.iso:ro"));
+        assert!(!creates[1].contains("custom.iso"));
+        assert!(f.calls().iter().any(|c| c == "stop winapps-manager") && f.calls().iter().any(|c| c.starts_with("rm ")));
+        assert_eq!(step("unmount").state, StepState::Done);
+        std::fs::remove_dir_all(&f.dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_guest_program_stops_before_anything_is_created() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let f = Fake::new("noexe", false);
+        start_fresh();
+        let err = run(&f, &plan(&f.dir.join("machine"))).unwrap_err();
+        assert!(err.contains("missing"));
+        assert_eq!(step("prepare").state, StepState::Failed);
+        assert_eq!(step("create").state, StepState::Waiting);
+        assert!(f.calls().iter().all(|c| !c.starts_with("create ")));
+        std::fs::remove_dir_all(&f.dir).unwrap();
+    }
+
+    #[test]
+    fn a_container_that_stops_early_fails_the_windows_step_with_its_last_lines() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let f = Fake::new("died", true);
+        start_fresh();
+        std::fs::write(
+            f.dir.join("inspect"),
+            r#"[{"Config":{"Labels":{"io.github.acebmxer.winapps-manager":"1"}},"State":{"Status":"exited","ExitCode":68,"Error":""}}]"#,
+        )
+        .unwrap();
+        std::fs::write(f.dir.join("log"), "❯ Downloading win.iso\nERROR: Failed to download\n").unwrap();
+        // A stopped container does not answer.
+        f.health.borrow_mut().extend([false; 5]);
+        let err = run(&f, &plan(&f.dir.join("machine"))).unwrap_err();
+        assert!(err.contains("stopped before Windows was ready") && err.contains("Failed to download"), "{err}");
+        assert_eq!(step("windows").state, StepState::Failed);
+        assert_eq!(step("finish").state, StepState::Waiting);
+        std::fs::remove_dir_all(&f.dir).unwrap();
+    }
+
+    #[test]
+    fn a_cancel_stops_the_install() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let f = Fake::new("cancel", true);
+        start_fresh();
+        CANCEL.store(true, Ordering::SeqCst);
+        assert_eq!(run(&f, &plan(&f.dir.join("machine"))), Err("Cancelled".to_string()));
+        assert!(f.calls().iter().all(|c| !c.starts_with("create ")));
+        CANCEL.store(false, Ordering::SeqCst);
+        std::fs::remove_dir_all(&f.dir).unwrap();
+    }
+
+    #[test]
+    fn an_install_that_never_answers_gives_up_with_a_hint() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let f = Fake::new("silent", true);
+        start_fresh();
+        f.health.borrow_mut().extend(std::iter::repeat_n(false, 100));
+        let err = run(&f, &plan(&f.dir.join("machine"))).unwrap_err();
+        assert!(err.contains("browser view"), "{err}");
+        assert_eq!(step("windows").state, StepState::Failed);
+        assert!(f.kept.borrow().is_empty());
+        std::fs::remove_dir_all(&f.dir).unwrap();
+    }
+}

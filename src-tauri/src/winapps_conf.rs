@@ -163,14 +163,21 @@ fn trailing_comment(raw: &str) -> &str {
     ""
 }
 
-/// What this app keeps in step with the machine, as `(key, value)`.
-fn machine_entries(cfg: &MachineConfig) -> Vec<(&'static str, String)> {
-    vec![
+/// What this app keeps in step with the machine, as `(key, value)`. With the
+/// password in the keyring, the file runs this program to get it and holds no
+/// clear-text password; otherwise the password line is not touched.
+fn machine_entries(cfg: &MachineConfig, program: &std::path::Path) -> Vec<(&'static str, String)> {
+    let mut entries = vec![
         ("RDP_USER", cfg.username.clone()),
         ("RDP_IP", "127.0.0.1".to_string()),
         ("RDP_PORT", cfg.rdp_port.to_string()),
         ("WAFLAVOR", "podman".to_string()),
-    ]
+    ];
+    if cfg.keyring {
+        entries.push(("RDP_ASKPASS", crate::secret::askpass_command(program, &cfg.username)));
+        entries.push((PASSWORD_KEY, String::new()));
+    }
+    entries
 }
 
 #[derive(Debug, Serialize)]
@@ -227,7 +234,9 @@ fn changes(text: &str, entries: &[(&'static str, String)]) -> Vec<Change> {
         .iter()
         .filter_map(|(key, to)| {
             let from = get(text, key);
-            (from.as_deref() != Some(to.as_str())).then(|| Change { key: key.to_string(), from, to: to.clone() })
+            // The change list is shown in the window: it never prints a password.
+            let hide = |v: String| if *key == PASSWORD_KEY && !v.is_empty() { "(hidden)".to_string() } else { v };
+            (from.as_deref() != Some(to.as_str())).then(|| Change { key: key.to_string(), from: from.map(hide), to: to.clone() })
         })
         .collect()
 }
@@ -238,7 +247,7 @@ pub fn preview_winapps_sync(app: tauri::AppHandle) -> Result<Vec<Change>, String
     let cfg = machine::load(&app)?.ok_or("There is no Windows machine yet")?;
     let path = conf_path().ok_or("Cannot find your home folder")?;
     let text = read_conf(&path)?.unwrap_or_default();
-    Ok(changes(&text, &machine_entries(&cfg)))
+    Ok(changes(&text, &machine_entries(&cfg, &crate::secret::own_program())))
 }
 
 /// Writes the machine's user name, address, port and back end into
@@ -248,9 +257,30 @@ pub fn preview_winapps_sync(app: tauri::AppHandle) -> Result<Vec<Change>, String
 #[tauri::command]
 pub fn sync_winapps_conf(app: tauri::AppHandle) -> Result<Vec<Change>, String> {
     let cfg = machine::load(&app)?.ok_or("There is no Windows machine yet")?;
+    sync(&cfg, &crate::secret::own_program())
+}
+
+/// `sync_winapps_conf` for a given machine and program path.
+pub fn sync(cfg: &MachineConfig, program: &std::path::Path) -> Result<Vec<Change>, String> {
     let path = conf_path().ok_or("Cannot find your home folder")?;
-    let existing = read_conf(&path)?;
-    let entries = machine_entries(&cfg);
+    sync_file(&path, cfg, program)
+}
+
+/// Writes the Windows password into winapps.conf as `RDP_PASS` (for a computer
+/// without a keyring). The file stays readable by its owner only.
+pub fn set_password(password: &str) -> Result<(), String> {
+    let path = conf_path().ok_or("Cannot find your home folder")?;
+    set_password_in(&path, password)
+}
+
+fn set_password_in(path: &std::path::Path, password: &str) -> Result<(), String> {
+    let text = read_conf(path)?.unwrap_or_default();
+    write_private(path, &apply(&text, &[(PASSWORD_KEY, password.to_string())])?)
+}
+
+fn sync_file(path: &std::path::Path, cfg: &MachineConfig, program: &std::path::Path) -> Result<Vec<Change>, String> {
+    let existing = read_conf(path)?;
+    let entries = machine_entries(cfg, program);
     let done = changes(existing.as_deref().unwrap_or(""), &entries);
     if done.is_empty() {
         return Ok(done);
@@ -264,7 +294,7 @@ pub fn sync_winapps_conf(app: tauri::AppHandle) -> Result<Vec<Change>, String> {
         }
     }
     let updated = apply(existing.as_deref().unwrap_or(""), &entries)?;
-    write_private(&path, &updated)?;
+    write_private(path, &updated)?;
     Ok(done)
 }
 
@@ -373,11 +403,73 @@ mod tests {
 
     #[test]
     fn machine_entries_name_the_podman_back_end() {
-        let cfg =
-            MachineConfig { username: "me".into(), rdp_port: 47400, ..MachineConfig::default_for("/home/me/.local/share/winapps-manager") };
-        let e = machine_entries(&cfg);
+        let cfg = MachineConfig {
+            username: "me".into(),
+            rdp_port: 47400,
+            keyring: false,
+            ..MachineConfig::default_for("/home/me/.local/share/winapps-manager")
+        };
+        let e = machine_entries(&cfg, std::path::Path::new("/usr/bin/winapps-manager"));
         assert!(e.contains(&("WAFLAVOR", "podman".to_string())));
         assert!(e.contains(&("RDP_PORT", "47400".to_string())));
         assert!(e.contains(&("RDP_IP", "127.0.0.1".to_string())));
+    }
+
+    #[test]
+    fn the_password_is_written_as_a_quoted_private_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wam-pass-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("winapps.conf");
+        std::fs::write(&file, "# mine\nRDP_PASS=\"old\"\nDEBUG=true\n").unwrap();
+        set_password_in(&file, "p@ss \"w$rd").unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text, "# mine\nRDP_PASS=\"p@ss \\\"w\\$rd\"\nDEBUG=true\n");
+        assert_eq!(get(&text, "RDP_PASS").as_deref(), Some("p@ss \"w$rd"));
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn with_the_keyring_the_file_runs_askpass_and_loses_the_clear_text_password() {
+        let cfg = MachineConfig { keyring: true, ..MachineConfig::default_for("/x") };
+        let e = machine_entries(&cfg, std::path::Path::new("/usr/bin/winapps-manager"));
+        assert!(e.iter().any(|(k, v)| *k == "RDP_ASKPASS" && v.starts_with("'/usr/bin/winapps-manager' --askpass '")));
+        assert!(e.contains(&(PASSWORD_KEY, String::new())));
+        let plain = machine_entries(&MachineConfig { keyring: false, ..cfg }, std::path::Path::new("/x"));
+        assert!(plain.iter().all(|(k, _)| *k != "RDP_ASKPASS" && *k != PASSWORD_KEY));
+    }
+
+    #[test]
+    fn the_change_list_never_shows_the_old_password() {
+        let list = changes("RDP_PASS=\"hunter2\"\n", &[(PASSWORD_KEY, String::new())]);
+        assert_eq!(list, vec![Change { key: PASSWORD_KEY.into(), from: Some("(hidden)".into()), to: String::new() }]);
+        assert!(!serde_json::to_string(&list).unwrap().contains("hunter2"));
+    }
+
+    #[test]
+    fn syncing_a_file_keeps_a_backup_once_and_stays_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wam-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("winapps.conf");
+        std::fs::write(&file, SAMPLE).unwrap();
+        let cfg = MachineConfig { username: "me".into(), rdp_port: 47400, ..MachineConfig::default_for("/x") };
+        let program = std::path::Path::new("/usr/bin/winapps-manager");
+        let done = sync_file(&file, &cfg, program).unwrap();
+        assert_eq!(done.len(), 4);
+        let backup = dir.join("winapps.conf.wam-backup");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), SAMPLE);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# my notes") && text.contains("RDP_PORT=\"47400\" # host port") && text.contains("WAFLAVOR=\"podman\""));
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        // Nothing left to change: no write, and the backup still holds the original.
+        assert!(sync_file(&file, &cfg, program).unwrap().is_empty());
+        let again = MachineConfig { rdp_port: 47500, ..cfg };
+        sync_file(&file, &again, program).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), SAMPLE);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

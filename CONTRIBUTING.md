@@ -22,6 +22,8 @@ npm run tauri dev
 The same checks CI runs:
 
 ```
+(cd guest-service && test -z "$(gofmt -l .)" && go vet ./... && GOOS=windows go vet ./... && go test ./...)
+npm run build:guest
 npm run build
 shellcheck scripts/*.sh
 cargo fmt --manifest-path src-tauri/Cargo.toml --check

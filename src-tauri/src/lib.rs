@@ -1,12 +1,21 @@
 mod accent;
 mod checks;
+mod guest;
+mod install;
 mod machine;
+mod oem;
 mod podman;
+mod secret;
 mod settings;
 mod winapps_conf;
 mod window_state;
 
 use tauri::Manager;
+
+/// `winapps-manager --askpass <user>`: see `secret.rs`.
+pub fn askpass(args: &[String]) -> i32 {
+    secret::run_askpass(args)
+}
 
 pub fn run() {
     // On Wayland, KDE finds the window's icon by matching its application ID to
@@ -23,6 +32,7 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 window_state::restore(&window);
@@ -43,8 +53,15 @@ pub fn run() {
             checks::run_checks,
             machine::get_machine_config,
             machine::default_machine_config,
+            machine::setup_options,
+            machine::validate_machine_config,
             podman::machine_status,
-            podman::machine_create,
+            install::install_start,
+            install::install_status,
+            install::install_cancel,
+            install::install_reset,
+            install::open_browser_view,
+            install::check_install_dir,
             podman::machine_start,
             podman::machine_stop,
             podman::machine_restart,
@@ -57,4 +74,27 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running WinApps-Manager");
+}
+
+/// Helpers for tests that stand in for programs with shell scripts.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    /// Writes an executable shell script. A script run right after it was
+    /// written can fail with "text file busy" when another test thread forked
+    /// while the file was open, so this waits until it can really be run. The
+    /// script answers a probe (`WAM_PROBE` set) by exiting at once.
+    pub fn write_script(path: &Path, body: &str) {
+        std::fs::write(path, format!("#!/bin/sh\n[ -n \"$WAM_PROBE\" ] && exit 0\n{body}")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..200 {
+            match std::process::Command::new(path).env("WAM_PROBE", "1").status() {
+                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                _ => return,
+            }
+        }
+        panic!("{} stayed busy", path.display());
+    }
 }

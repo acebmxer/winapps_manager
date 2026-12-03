@@ -80,7 +80,9 @@ fi
 grep -qx 'Exec=winapps-manager' "$desktop" || { echo "FAIL: bad Exec line in $desktop"; exit 1; }
 grep -qx 'Icon=winapps-manager' "$desktop" || { echo "FAIL: bad Icon line in $desktop"; exit 1; }
 [[ -s "$icon" ]] || { echo "FAIL: icon $icon missing"; exit 1; }
-echo "ok: program, desktop entry $(basename "$desktop") and icon in place"
+guest=$(find "${root:-/usr}" -name guest-service.exe 2>/dev/null | head -1)
+[[ -n "$guest" && -s "$guest" ]] || { echo "FAIL: guest-service.exe (the program for inside Windows) is not in the package"; exit 1; }
+echo "ok: program, desktop entry $(basename "$desktop"), icon and guest service in place"
 
 id tester >/dev/null 2>&1 || useradd -m tester
 Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &

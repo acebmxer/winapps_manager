@@ -1,6 +1,7 @@
 // The Windows machine: the state chip and power button in the top bar, and the
 // Machine page. The state comes from Podman every few seconds.
 import { api, errorText, type MachineAction, type MachineConfig, type MachineState, type MachineStatus } from "./api";
+import { editionName, loadOptions } from "./options";
 import { row } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -36,15 +37,6 @@ const WORKING_TEXT: Record<MachineAction, string> = {
   restart: "Restarting Windows…",
   pause: "Pausing Windows…",
   unpause: "Resuming Windows…",
-};
-
-const EDITION_NAME: Record<string, string> = {
-  "11": "Windows 11 Pro",
-  "11l": "Windows 11 LTSC",
-  "11e": "Windows 11 Enterprise",
-  "10": "Windows 10 Pro",
-  "10l": "Windows 10 LTSC",
-  "10e": "Windows 10 Enterprise",
 };
 
 const POLL_MS = 5000;
@@ -127,7 +119,7 @@ function renderDetails() {
   }
   const c = config;
   const rows: [string, string][] = [
-    ["Windows", `${EDITION_NAME[c.edition] ?? c.edition}, ${c.language}`],
+    ["Windows", `${editionName(c.edition)}, ${c.language}`],
     ["User", c.username],
     ["Processor", `${c.cpu_cores} cores`],
     ["Memory", `${c.ram_gb} GB`],
@@ -135,7 +127,9 @@ function renderDetails() {
     ["Install folder", c.install_dir],
     ["Remote Desktop port", `127.0.0.1:${c.rdp_port}`],
     ["Browser view port", `127.0.0.1:${c.web_port}`],
-    ["Home folder shared", c.share_home ? "Yes" : "No"],
+    ["WinApps service port", `127.0.0.1:${c.guest_port}`],
+    ["Shared folder", c.share_dir ?? "None"],
+    ["Windows password", c.keyring ? "In the desktop keyring" : "In winapps.conf"],
   ];
   for (const [name, value] of rows) box.append(row(name, undefined, value));
 }
@@ -154,7 +148,7 @@ function renderPage() {
   if (status.state === "failed") {
     sub.textContent = `Windows stopped with code ${status.exit_code}. ${status.detail}`.trim();
   } else {
-    sub.textContent = config ? `${EDITION_NAME[config.edition] ?? config.edition} in the Podman container "winapps-manager"` : "";
+    sub.textContent = config ? `${editionName(config.edition)} in the Podman container "winapps-manager"` : "";
   }
 
   const idle = !working;
@@ -218,6 +212,7 @@ export function startMachinePage() {
   $("machine-pause").addEventListener("click", (e) => void run((e.currentTarget as HTMLElement).dataset.action as MachineAction));
 
   render();
+  void loadOptions().then(render);
   void refreshMachine();
   setInterval(() => {
     if (!document.hidden) void refreshMachine();

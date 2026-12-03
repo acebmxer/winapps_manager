@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::settings::{config_dir, write_atomic};
+use crate::settings::{config_dir, write_private};
 
 /// The image, pinned so a new upstream version never changes a machine that
 /// already works. Raise it deliberately, after testing.
@@ -26,8 +26,69 @@ pub const CONTAINER: &str = "winapps-manager";
 /// with the same name that does not carry it.
 pub const LABEL: &str = "io.github.acebmxer.winapps-manager=1";
 
-/// Windows editions the image can install: `VERSION` values it understands.
-pub const EDITIONS: [&str; 6] = ["11", "11l", "11e", "10", "10l", "10e"];
+/// Windows editions the image can install (`VERSION` values it understands),
+/// plus `custom` for an ISO file the user brings.
+pub fn is_edition(id: &str) -> bool {
+    EDITION_NAMES.iter().any(|(e, _)| *e == id)
+}
+
+pub const CUSTOM_EDITION: &str = "custom";
+
+/// What each edition is called in the window.
+pub const EDITION_NAMES: [(&str, &str); 7] = [
+    ("11", "Windows 11 Pro"),
+    ("11e", "Windows 11 Enterprise"),
+    ("11l", "Windows 11 LTSC 2024"),
+    ("10", "Windows 10 Pro"),
+    ("10e", "Windows 10 Enterprise"),
+    ("10l", "Windows 10 LTSC 2021"),
+    (CUSTOM_EDITION, "Your own ISO file"),
+];
+
+/// The languages the image can download Windows in (its own list of names).
+pub const LANGUAGES: [&str; 38] = [
+    "Arabic",
+    "Brazilian Portuguese",
+    "Bulgarian",
+    "Chinese (Simplified)",
+    "Chinese (Traditional)",
+    "Croatian",
+    "Czech",
+    "Danish",
+    "Dutch",
+    "English",
+    "English International",
+    "Estonian",
+    "Finnish",
+    "French",
+    "French Canadian",
+    "German",
+    "Greek",
+    "Hebrew",
+    "Hungarian",
+    "Italian",
+    "Japanese",
+    "Korean",
+    "Latvian",
+    "Lithuanian",
+    "Norwegian",
+    "Polish",
+    "Portuguese",
+    "Romanian",
+    "Russian",
+    "Serbian Latin",
+    "Slovak",
+    "Slovenian",
+    "Spanish",
+    "Spanish (Mexico)",
+    "Swedish",
+    "Thai",
+    "Turkish",
+    "Ukrainian",
+];
+
+/// The port the guest service listens on inside Windows.
+pub const GUEST_PORT_IN_WINDOWS: u16 = 7148;
 
 /// First port tried for the machine. WinBoat reserves 47270-47374, so this
 /// starts above it and a machine of that app can run next to this one.
@@ -47,12 +108,23 @@ pub struct MachineConfig {
     pub disk_gb: u32,
     /// Where the machine's disk and the install files live.
     pub install_dir: String,
-    /// Share the Linux home folder with Windows.
-    pub share_home: bool,
+    /// A Linux folder shared with Windows (as `\\host.lan\Data` there); none when empty.
+    #[serde(default)]
+    pub share_dir: Option<String>,
     /// Host port for Remote Desktop (bound to 127.0.0.1 only).
     pub rdp_port: u16,
     /// Host port for the browser view of the machine (127.0.0.1 only).
     pub web_port: u16,
+    /// Host port for the guest service inside Windows (127.0.0.1 only).
+    pub guest_port: u16,
+    /// What the guest service wants to see on every request. Chosen at install,
+    /// known only to this app and Windows; `machine.json` is private for it.
+    #[serde(default)]
+    pub guest_token: String,
+    /// The Windows password is in the desktop keyring (and winapps.conf runs
+    /// `winapps-manager --askpass` to get it) instead of as `RDP_PASS` in the file.
+    #[serde(default)]
+    pub keyring: bool,
 }
 
 impl MachineConfig {
@@ -67,21 +139,20 @@ impl MachineConfig {
             ram_gb: 4,
             disk_gb: 64,
             install_dir: install_dir.to_string(),
-            share_home: false,
+            share_dir: None,
             rdp_port: FIRST_PORT,
             web_port: FIRST_PORT + 1,
+            guest_port: FIRST_PORT + 2,
+            guest_token: String::new(),
+            keyring: false,
         }
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !EDITIONS.contains(&self.edition.as_str()) {
+        if !is_edition(&self.edition) {
             return Err(format!("Unknown Windows edition: {}", self.edition));
         }
-        let lang_ok = !self.language.is_empty()
-            && self.language.len() <= 40
-            && self.language.starts_with(|c: char| c.is_ascii_alphabetic())
-            && self.language.chars().all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '-');
-        if !lang_ok {
+        if !LANGUAGES.contains(&self.language.as_str()) {
             return Err(format!("Unknown language: {}", self.language));
         }
         // Windows account names: 1-20 characters, none of these.
@@ -108,13 +179,20 @@ impl MachineConfig {
         {
             return Err("The install folder must be a full path without any of : , or a line break".to_string());
         }
-        for port in [self.rdp_port, self.web_port] {
-            if port < 1024 {
-                return Err("Ports must be 1024 or higher".to_string());
+        if let Some(share) = &self.share_dir {
+            if !Path::new(share).is_absolute() || share.contains(['\0', '\n', '\r', ':', ',']) {
+                return Err("The shared folder must be a full path without any of : , or a line break".to_string());
             }
         }
-        if self.rdp_port == self.web_port {
-            return Err("The Remote Desktop port and the browser view port must differ".to_string());
+        let ports = [self.rdp_port, self.web_port, self.guest_port];
+        if ports.iter().any(|p| *p < 1024) {
+            return Err("Ports must be 1024 or higher".to_string());
+        }
+        if ports[0] == ports[1] || ports[0] == ports[2] || ports[1] == ports[2] {
+            return Err("The Remote Desktop, browser view and guest service ports must all differ".to_string());
+        }
+        if !self.guest_token.is_empty() && (self.guest_token.len() < 32 || !self.guest_token.chars().all(|c| c.is_ascii_hexdigit())) {
+            return Err("The guest token is not valid".to_string());
         }
         Ok(())
     }
@@ -122,7 +200,9 @@ impl MachineConfig {
     /// The arguments for `podman create` (everything after `create`). The
     /// password is `-e PASSWORD` with no value: Podman reads it from its own
     /// environment, so it never appears in a command line.
-    pub fn create_args(&self, home: Option<&Path>) -> Vec<String> {
+    /// `iso` is a Windows ISO the user brought (edition `custom`); it is
+    /// mounted read-only for the install only.
+    pub fn create_args(&self, iso: Option<&Path>) -> Vec<String> {
         let dir = self.install_dir.trim_end_matches('/');
         let mut args: Vec<String> = [
             "--name",
@@ -146,14 +226,17 @@ impl MachineConfig {
         .map(String::from)
         .to_vec();
 
-        let env = [
-            ("VERSION", self.edition.clone()),
+        let mut env = vec![
             ("LANGUAGE", self.language.clone()),
             ("USERNAME", self.username.clone()),
             ("RAM_SIZE", format!("{}G", self.ram_gb)),
             ("CPU_CORES", self.cpu_cores.to_string()),
             ("DISK_SIZE", format!("{}G", self.disk_gb)),
         ];
+        // With a custom ISO the image installs that file and ignores the edition.
+        if self.edition != CUSTOM_EDITION {
+            env.insert(0, ("VERSION", self.edition.clone()));
+        }
         for (key, value) in env {
             args.extend(["-e".to_string(), format!("{key}={value}")]);
         }
@@ -163,27 +246,61 @@ impl MachineConfig {
             format!("127.0.0.1:{}:3389/tcp", self.rdp_port),
             format!("127.0.0.1:{}:3389/udp", self.rdp_port),
             format!("127.0.0.1:{}:8006/tcp", self.web_port),
+            format!("127.0.0.1:{}:{GUEST_PORT_IN_WINDOWS}/tcp", self.guest_port),
         ] {
             args.extend(["-p".to_string(), publish]);
         }
 
         args.extend(["-v".to_string(), format!("{dir}/storage:/storage")]);
         args.extend(["-v".to_string(), format!("{dir}/oem:/oem")]);
-        if let (true, Some(home)) = (self.share_home, home) {
-            args.extend(["-v".to_string(), format!("{}:/shared", home.display())]);
+        if let Some(share) = &self.share_dir {
+            args.extend(["-v".to_string(), format!("{share}:/shared")]);
+        }
+        if let Some(iso) = iso {
+            args.extend(["-v".to_string(), format!("{}:/custom.iso:ro", iso.display())]);
         }
         args.push(IMAGE.to_string());
         args
     }
 
-    /// The folders the container mounts from the install folder.
+    /// The folders the container mounts from the install folder. On Btrfs (the
+    /// default on Fedora) the Windows disk folder is made copy-on-write free
+    /// (`chattr +C`), as the Windows image asks for: Windows setup can fail on a
+    /// copy-on-write disk file. It only works while the folder is still empty.
     pub fn create_dirs(&self) -> Result<(), String> {
         for sub in ["storage", "oem"] {
             let dir = Path::new(&self.install_dir).join(sub);
             std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
         }
+        let storage = Path::new(&self.install_dir).join("storage");
+        if is_btrfs(&storage) {
+            // Best effort: a failure only means Windows setup may be slower or fail on this file system.
+            let _ = std::process::Command::new("chattr").arg("+C").arg(&storage).stdin(std::process::Stdio::null()).output();
+        }
         Ok(())
     }
+}
+
+/// Whether `path` is on a Btrfs file system.
+fn is_btrfs(path: &Path) -> bool {
+    const BTRFS_SUPER_MAGIC: i64 = 0x9123_683E;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else { return false };
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: c_path is a valid NUL-terminated string and stat is a valid place for one statfs.
+    if unsafe { libc::statfs(c_path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: statfs returned 0, so it filled in the struct.
+    let stat = unsafe { stat.assume_init() };
+    // The field's type differs between platforms.
+    #[allow(clippy::unnecessary_cast)]
+    let kind = stat.f_type as i64;
+    kind == BTRFS_SUPER_MAGIC
+}
+
+/// The address of the machine's browser view (its screen, over VNC in a web page).
+pub fn browser_url(web_port: u16) -> String {
+    format!("http://127.0.0.1:{web_port}/")
 }
 
 fn default_username() -> String {
@@ -215,12 +332,14 @@ fn free_port(from: u16, skip: Option<u16>) -> Option<u16> {
     (from..from.saturating_add(PORT_TRIES)).find(|p| Some(*p) != skip && port_is_free(*p))
 }
 
-/// Two free ports on 127.0.0.1, so the machine's ports are not shared with
-/// another Windows machine or any other program.
-pub fn pick_ports() -> Result<(u16, u16), String> {
+/// Three free ports on 127.0.0.1 (Remote Desktop, browser view, guest service),
+/// so the machine's ports are not shared with another Windows machine or any
+/// other program.
+pub fn pick_ports() -> Result<(u16, u16, u16), String> {
     let rdp = free_port(FIRST_PORT, None).ok_or("No free port for Remote Desktop")?;
     let web = free_port(rdp + 1, Some(rdp)).ok_or("No free port for the browser view")?;
-    Ok((rdp, web))
+    let guest = free_port(web + 1, Some(web)).ok_or("No free port for the guest service")?;
+    Ok((rdp, web, guest))
 }
 
 fn config_file(app: &AppHandle) -> Result<PathBuf, String> {
@@ -246,7 +365,8 @@ pub fn store(app: &AppHandle, cfg: &MachineConfig) -> Result<(), String> {
     let file = config_file(app)?;
     let dir = file.parent().ok_or("Bad config path")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-    write_atomic(&file, &serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?)
+    // Private: it holds the guest token.
+    write_private(&file, &serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?)
 }
 
 pub fn forget(app: &AppHandle) -> Result<(), String> {
@@ -264,13 +384,40 @@ pub fn get_machine_config(app: AppHandle) -> Result<Option<MachineConfig>, Strin
     load(&app)
 }
 
+#[derive(Serialize)]
+pub struct SetupOptions {
+    /// `(id, name)` pairs, in the order the wizard lists them.
+    editions: Vec<(&'static str, &'static str)>,
+    languages: Vec<&'static str>,
+    custom_edition: &'static str,
+    /// The user's home folder, offered for sharing with Windows.
+    home: Option<String>,
+}
+
+/// The editions and languages the wizard offers, so the window has no copy of the lists.
+#[tauri::command]
+pub fn setup_options() -> SetupOptions {
+    SetupOptions {
+        editions: EDITION_NAMES.to_vec(),
+        languages: LANGUAGES.to_vec(),
+        custom_edition: CUSTOM_EDITION,
+        home: std::env::var("HOME").ok().filter(|h| Path::new(h).is_absolute()),
+    }
+}
+
+/// Says whether these machine settings are acceptable, in words for the window.
+#[tauri::command]
+pub fn validate_machine_config(config: MachineConfig) -> Result<(), String> {
+    config.validate()
+}
+
 /// Starting values for a new machine: default folder, free ports.
 #[tauri::command]
 pub async fn default_machine_config() -> Result<MachineConfig, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let dir = default_install_dir()?;
-        let (rdp_port, web_port) = pick_ports()?;
-        Ok(MachineConfig { rdp_port, web_port, ..MachineConfig::default_for(&dir.display().to_string()) })
+        let (rdp_port, web_port, guest_port) = pick_ports()?;
+        Ok(MachineConfig { rdp_port, web_port, guest_port, ..MachineConfig::default_for(&dir.display().to_string()) })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -289,9 +436,12 @@ mod tests {
             ram_gb: 8,
             disk_gb: 64,
             install_dir: "/home/nick/.local/share/winapps-manager".into(),
-            share_home: false,
+            share_dir: None,
             rdp_port: 47400,
             web_port: 47401,
+            guest_port: 47402,
+            guest_token: "0123456789abcdef0123456789abcdef".into(),
+            keyring: true,
         }
     }
 
@@ -308,6 +458,7 @@ mod tests {
             Box::new(|c| c.edition = "7".into()),
             Box::new(|c| c.language = String::new()),
             Box::new(|c| c.language = "English; rm".into()),
+            Box::new(|c| c.language = "Klingon".into()),
             Box::new(|c| c.username = String::new()),
             Box::new(|c| c.username = "a".repeat(21)),
             Box::new(|c| c.username = "a@b".into()),
@@ -319,6 +470,8 @@ mod tests {
             Box::new(|c| c.install_dir = "/a,b".into()),
             Box::new(|c| c.rdp_port = 80),
             Box::new(|c| c.web_port = c.rdp_port),
+            Box::new(|c| c.guest_port = c.web_port),
+            Box::new(|c| c.guest_token = "xyz".into()),
         ];
         for change in bad {
             let mut c = cfg();
@@ -329,8 +482,9 @@ mod tests {
 
     #[test]
     fn every_edition_is_accepted() {
-        for e in EDITIONS {
+        for (e, name) in EDITION_NAMES {
             assert_eq!(MachineConfig { edition: e.into(), ..cfg() }.validate(), Ok(()), "{e}");
+            assert!(!name.is_empty());
         }
     }
 
@@ -340,7 +494,7 @@ mod tests {
 
     #[test]
     fn create_args_describe_the_container() {
-        let args = cfg().create_args(Some(Path::new("/home/nick")));
+        let args = cfg().create_args(None);
         assert_eq!(pairs(&args, "--name"), [CONTAINER]);
         assert_eq!(pairs(&args, "--label"), [LABEL]);
         assert_eq!(pairs(&args, "--device"), ["/dev/kvm", "/dev/net/tun"]);
@@ -357,7 +511,7 @@ mod tests {
     #[test]
     fn ports_are_published_on_localhost_only() {
         let ports = pairs(&cfg().create_args(None), "-p");
-        assert_eq!(ports, ["127.0.0.1:47400:3389/tcp", "127.0.0.1:47400:3389/udp", "127.0.0.1:47401:8006/tcp"]);
+        assert_eq!(ports, ["127.0.0.1:47400:3389/tcp", "127.0.0.1:47400:3389/udp", "127.0.0.1:47401:8006/tcp", "127.0.0.1:47402:7148/tcp"]);
     }
 
     #[test]
@@ -368,12 +522,33 @@ mod tests {
     }
 
     #[test]
-    fn the_home_folder_is_shared_only_when_asked() {
-        let home = Path::new("/home/nick");
-        assert!(!pairs(&cfg().create_args(Some(home)), "-v").iter().any(|v| v.ends_with(":/shared")));
-        let shared = MachineConfig { share_home: true, ..cfg() };
-        assert!(pairs(&shared.create_args(Some(home)), "-v").contains(&"/home/nick:/shared".to_string()));
-        assert!(!pairs(&shared.create_args(None), "-v").iter().any(|v| v.ends_with(":/shared")));
+    fn a_folder_is_shared_only_when_asked() {
+        assert!(!pairs(&cfg().create_args(None), "-v").iter().any(|v| v.ends_with(":/shared")));
+        let shared = MachineConfig { share_dir: Some("/home/nick".into()), ..cfg() };
+        assert!(pairs(&shared.create_args(None), "-v").contains(&"/home/nick:/shared".to_string()));
+        assert!(MachineConfig { share_dir: Some("relative".into()), ..cfg() }.validate().is_err());
+        assert!(MachineConfig { share_dir: Some("/a:b".into()), ..cfg() }.validate().is_err());
+    }
+
+    #[test]
+    fn a_custom_iso_is_mounted_read_only_and_replaces_the_edition() {
+        let c = MachineConfig { edition: CUSTOM_EDITION.into(), ..cfg() };
+        let args = c.create_args(Some(Path::new("/isos/win.iso")));
+        assert!(pairs(&args, "-v").contains(&"/isos/win.iso:/custom.iso:ro".to_string()));
+        assert!(!pairs(&args, "-e").iter().any(|e| e.starts_with("VERSION=")));
+        let plain = cfg().create_args(None);
+        assert!(pairs(&plain, "-e").contains(&"VERSION=11".to_string()));
+        assert!(!pairs(&plain, "-v").iter().any(|v| v.contains("custom.iso")));
+    }
+
+    #[test]
+    fn every_language_is_accepted_and_the_list_has_no_repeats() {
+        for l in LANGUAGES {
+            assert_eq!(MachineConfig { language: l.into(), ..cfg() }.validate(), Ok(()), "{l}");
+        }
+        let mut sorted = LANGUAGES.to_vec();
+        sorted.dedup();
+        assert_eq!(sorted.len(), LANGUAGES.len());
     }
 
     #[test]
@@ -396,6 +571,17 @@ mod tests {
         let found = free_port(taken, None).unwrap();
         assert_ne!(found, taken);
         assert_ne!(free_port(found, Some(found)), Some(found));
+    }
+
+    #[test]
+    fn the_browser_view_is_on_localhost() {
+        assert_eq!(browser_url(47401), "http://127.0.0.1:47401/");
+    }
+
+    #[test]
+    fn btrfs_is_recognised_only_on_btrfs() {
+        assert!(!is_btrfs(Path::new("/proc")));
+        assert!(!is_btrfs(Path::new("/nonexistent/folder")));
     }
 
     #[test]

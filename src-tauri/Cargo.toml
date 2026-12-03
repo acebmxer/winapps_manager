@@ -16,6 +16,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Folder and file chooser for the setup wizard.
+tauri-plugin-dialog = "2"
 # Free disk space (statvfs). Already part of the build through Tauri.
 libc = "0.2"
 

@@ -17,15 +17,18 @@ export interface MachineConfig {
   ram_gb: number;
   disk_gb: number;
   install_dir: string;
-  share_home: boolean;
+  share_dir: string | null;
   rdp_port: number;
   web_port: number;
+  guest_port: number;
+  guest_token: string;
+  keyring: boolean;
 }
 
 export interface Check {
   id: string;
   title: string;
-  status: "ok" | "fail";
+  status: "ok" | "warn" | "fail";
   detail: string;
   help: string;
 }
@@ -43,14 +46,47 @@ export interface Change {
   to: string;
 }
 
+export interface SetupOptions {
+  editions: [id: string, name: string][];
+  languages: string[];
+  custom_edition: string;
+  home: string | null;
+}
+
+export type StepState = "waiting" | "running" | "done" | "failed" | "skipped";
+
+export interface InstallStep {
+  id: string;
+  title: string;
+  state: StepState;
+  detail: string;
+}
+
+export interface InstallStatus {
+  running: boolean;
+  done: boolean;
+  error: string | null;
+  steps: InstallStep[];
+  log: string[];
+  browser_url: string | null;
+}
+
 export type MachineAction = "start" | "stop" | "restart" | "pause" | "unpause";
 
 export const api = {
   machineStatus: () => invoke<MachineStatus>("machine_status"),
   machineConfig: () => invoke<MachineConfig | null>("get_machine_config"),
   defaultMachineConfig: () => invoke<MachineConfig>("default_machine_config"),
+  setupOptions: () => invoke<SetupOptions>("setup_options"),
+  validateMachineConfig: (config: MachineConfig) => invoke<void>("validate_machine_config", { config }),
   machineAction: (action: MachineAction) => invoke<void>(`machine_${action}`),
   runChecks: (installDir: string | null) => invoke<Check[]>("run_checks", { installDir }),
+  checkInstallDir: (dir: string) => invoke<void>("check_install_dir", { dir }),
+  installStart: (config: MachineConfig, password: string, iso: string | null) => invoke<void>("install_start", { config, password, iso }),
+  installStatus: () => invoke<InstallStatus>("install_status"),
+  installCancel: () => invoke<void>("install_cancel"),
+  installReset: () => invoke<void>("install_reset"),
+  openBrowserView: () => invoke<void>("open_browser_view"),
   winappsConf: () => invoke<WinappsConf>("get_winapps_conf"),
   previewWinappsSync: () => invoke<Change[]>("preview_winapps_sync"),
   syncWinappsConf: () => invoke<Change[]>("sync_winapps_conf"),

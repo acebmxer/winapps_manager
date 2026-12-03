@@ -18,6 +18,11 @@ jobs:
           node-version: 22
           cache: npm
 
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: guest-service/go.mod
+          cache-dependency-path: guest-service/go.mod
+
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-27
         with:
           toolchain: stable
@@ -34,6 +39,14 @@ jobs:
             libsoup-3.0-dev librsvg2-dev libssl-dev libayatana-appindicator3-dev
 
       - run: npm ci
+      - name: Guest service (the program that runs inside Windows)
+        working-directory: guest-service
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          go test ./...
+      - run: npm run build:guest
       - run: npm run build
       - run: shellcheck scripts/*.sh
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check

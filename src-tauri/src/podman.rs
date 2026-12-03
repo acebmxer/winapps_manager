@@ -25,7 +25,7 @@ impl Podman {
     }
 
     #[cfg(test)]
-    fn with_program(program: impl AsRef<std::ffi::OsStr>) -> Self {
+    pub(crate) fn with_program(program: impl AsRef<std::ffi::OsStr>) -> Self {
         Podman { program: program.as_ref().to_os_string() }
     }
 
@@ -46,6 +46,51 @@ impl Podman {
         })
     }
 
+    /// Whether the image is already in Podman's storage.
+    pub fn image_exists(&self, image: &str) -> bool {
+        self.run(&["image", "exists", image], None).is_ok_and(|o| o.status.success())
+    }
+
+    /// `podman pull`, passing each line of its progress to `on_line`.
+    pub fn pull(&self, image: &str, on_line: &mut dyn FnMut(&str)) -> Result<(), String> {
+        use std::io::{BufRead, BufReader};
+        let mut child = Command::new(&self.program)
+            .args(["pull", image])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    "Podman is not installed".to_string()
+                } else {
+                    format!("Could not run podman: {e}")
+                }
+            })?;
+        let mut last = String::new();
+        if let Some(err) = child.stderr.take() {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                on_line(&line);
+                last = line;
+            }
+        }
+        let status = child.wait().map_err(|e| e.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(complaint(last.as_bytes()))
+        }
+    }
+
+    /// The last `lines` lines the container printed, colours removed.
+    pub fn logs_tail(&self, lines: usize) -> String {
+        let n = lines.to_string();
+        match self.run(&["logs", "--tail", &n, CONTAINER], None) {
+            Ok(out) => strip_ansi(&format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))),
+            Err(_) => String::new(),
+        }
+    }
+
     /// Runs `podman <args>` and returns its output, or what it complained about.
     fn run_ok(&self, args: &[&str], password: Option<&str>) -> Result<String, String> {
         let out = self.run(args, password)?;
@@ -55,6 +100,25 @@ impl Podman {
             Err(complaint(&out.stderr))
         }
     }
+}
+
+/// `text` without terminal colour codes (`ESC [ ... m`).
+pub(crate) fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Podman's error text, trimmed to something readable.
@@ -120,7 +184,7 @@ fn parse_status(json: &str) -> Result<MachineStatus, String> {
     Ok(status)
 }
 
-pub fn status(podman: &Podman) -> MachineStatus {
+pub(crate) fn status(podman: &Podman) -> MachineStatus {
     let exists = match podman.run(&["container", "exists", CONTAINER], None) {
         Ok(out) => out,
         Err(e) if e.contains("not installed") => return MachineStatus::new("no-podman"),
@@ -151,7 +215,7 @@ fn require_ours(podman: &Podman) -> Result<MachineStatus, String> {
 }
 
 /// Creates the container (not started). Fails if a container of that name exists.
-fn create(podman: &Podman, cfg: &MachineConfig, password: &str, home: Option<&std::path::Path>) -> Result<(), String> {
+pub(crate) fn create(podman: &Podman, cfg: &MachineConfig, password: &str, iso: Option<&std::path::Path>) -> Result<(), String> {
     cfg.validate()?;
     if password.is_empty() {
         return Err("The Windows password cannot be empty".to_string());
@@ -163,18 +227,18 @@ fn create(podman: &Podman, cfg: &MachineConfig, password: &str, home: Option<&st
     }
     cfg.create_dirs()?;
     let mut args: Vec<&str> = vec!["create"];
-    let own = cfg.create_args(home);
+    let own = cfg.create_args(iso);
     args.extend(own.iter().map(String::as_str));
     podman.run_ok(&args, Some(password)).map(|_| ())
 }
 
 /// `podman <verb> winapps-manager`, after checking the container is ours.
-fn act(podman: &Podman, verb: &str) -> Result<(), String> {
+pub(crate) fn act(podman: &Podman, verb: &str) -> Result<(), String> {
     require_ours(podman)?;
     podman.run_ok(&[verb, CONTAINER], None).map(|_| ())
 }
 
-fn remove(podman: &Podman) -> Result<(), String> {
+pub(crate) fn remove(podman: &Podman) -> Result<(), String> {
     require_ours(podman)?;
     // -f: a running machine is stopped first. The install folder is not touched.
     podman.run_ok(&["rm", "--force", "--time", "120", CONTAINER], None).map(|_| ())
@@ -190,18 +254,6 @@ pub async fn machine_status() -> MachineStatus {
     tauri::async_runtime::spawn_blocking(|| status(&Podman::new()))
         .await
         .unwrap_or_else(|e| MachineStatus { detail: e.to_string(), ..MachineStatus::new("failed") })
-}
-
-/// Saves the machine's settings and creates its container. The settings are
-/// only kept when the container was made.
-#[tauri::command]
-pub async fn machine_create(app: AppHandle, config: MachineConfig, password: String) -> Result<(), String> {
-    background(move || {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        create(&Podman::new(), &config, &password, home.as_deref())?;
-        machine::store(&app, &config)
-    })
-    .await
 }
 
 #[tauri::command]
@@ -230,13 +282,18 @@ pub async fn machine_unpause() -> Result<(), String> {
     background(|| act(&Podman::new(), "unpause")).await
 }
 
-/// Removes the container and forgets the saved settings. The install folder
-/// (the Windows disk) stays where it is.
+/// Removes the container, the saved settings and the password in the keyring.
+/// The install folder (the Windows disk) stays where it is.
 #[tauri::command]
 pub async fn machine_remove(app: AppHandle) -> Result<(), String> {
     background(move || {
+        let saved = machine::load(&app).ok().flatten();
         remove(&Podman::new())?;
-        machine::forget(&app)
+        machine::forget(&app)?;
+        if let Some(cfg) = saved.filter(|c| c.keyring) {
+            crate::secret::forget(&cfg.username)?;
+        }
+        Ok(())
     })
     .await
 }
@@ -244,7 +301,6 @@ pub async fn machine_remove(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
     fn inspect(status: &str, exit: i64, labelled: bool) -> String {
@@ -287,6 +343,12 @@ mod tests {
     }
 
     #[test]
+    fn colour_codes_are_removed() {
+        assert_eq!(strip_ansi("\u{1b}[1;34m❯ \u{1b}[1;36mStarting Windows\u{1b}[0m"), "❯ Starting Windows");
+        assert_eq!(strip_ansi("plain"), "plain");
+    }
+
+    #[test]
     fn podman_errors_are_tidied() {
         assert_eq!(complaint(b"Error: no such container\n"), "no such container");
         assert_eq!(complaint(b""), "Podman failed without a message");
@@ -307,7 +369,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let script = format!(
-                "#!/bin/sh\necho \"$*\" >> {d}/calls\n[ -n \"$PASSWORD\" ] && echo seen >> {d}/password\n\
+                "echo \"$*\" >> {d}/calls\n[ -n \"$PASSWORD\" ] && echo seen >> {d}/password\n\
                  case \"$1 $2\" in\n\
                  \"container exists\") exit \"$(cat {d}/exists)\" ;;\n\
                  \"container inspect\") cat {d}/inspect ;;\n\
@@ -316,8 +378,7 @@ mod tests {
                 d = dir.display()
             );
             let path = dir.join("podman");
-            std::fs::write(&path, script).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_support::write_script(&path, &script);
             let f = Fake { podman: Podman::with_program(&path), dir };
             f.set("exists", "1");
             f
@@ -399,7 +460,7 @@ mod tests {
     fn create_gives_podman_the_password_by_environment_only() {
         let f = Fake::new("create");
         let dir = f.dir.join("data");
-        create(&f.podman, &cfg(&dir), "s3cret pass", Some(Path::new("/home/x"))).unwrap();
+        create(&f.podman, &cfg(&dir), "s3cret pass", None).unwrap();
         let call = f.calls().into_iter().find(|c| c.starts_with("create ")).unwrap();
         assert!(call.contains("--name winapps-manager") && call.contains("-e PASSWORD ") && !call.contains("s3cret"));
         assert!(f.has("password"));

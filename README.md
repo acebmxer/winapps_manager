@@ -19,11 +19,13 @@ the same `~/.config/winapps/winapps.conf`.
 
 > **Status: early development, no release yet.** The app window opens with
 > its pages (Apps, Machine, Devices, Settings, Setup, Logs) and follows your
-> desktop's light or dark theme and accent colour. The Setup page checks that
-> your computer can run Windows, the Machine page starts, stops and pauses the
-> Windows container, and Settings shows your `winapps.conf`. Installing
-> Windows from the app, and most of what is listed under "What it will do",
-> is not built yet.
+> desktop's light or dark theme and accent colour. The Setup page checks your
+> computer and walks you through installing Windows in a Podman container;
+> the Machine page starts, stops and pauses it; Settings shows your
+> `winapps.conf`. The Apps list and everything after it under "What it will
+> do" is not built yet. The install steps were proven with a real Windows 11
+> download in a test container; the wizard in the running app has not been
+> tried yet.
 
 ## What it will do
 
@@ -43,7 +45,10 @@ with its own look:
 
 ## Requirements
 
-Linux with KVM enabled, Podman, and FreeRDP 3 with sound support. Tested
+Linux with KVM enabled, Podman, and FreeRDP 3 with sound support. To keep the
+Windows password in your desktop's keyring (KWallet or GNOME Keyring) instead
+of in `winapps.conf`, install `secret-tool` (Fedora: `libsecret`;
+Debian/Ubuntu: `libsecret-tools`). Tested
 desktops: KDE Plasma on Fedora. Other distros and desktops (GNOME, XFCE and
 the rest) are meant to work and are packaged as AppImage, `.deb` and `.rpm`.
 
@@ -56,7 +61,10 @@ work on your computer.
 
 ## Development
 
-Needs Node.js 22+, npm, Rust (cargo) and Tauri's system libraries:
+Needs Node.js 22+, npm, Rust (cargo) and Tauri's system libraries. The small
+program that runs inside Windows (`guest-service/`, written in Go) is built
+by `npm run build:guest` and bundled into the app: it needs Go 1.23+, or
+Podman or Docker (the script then builds it in a Go container).
 
 | Distro | Install |
 |---|---|

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "build:guest": "bash scripts/build-guest.sh",
     "build": "tsc && vite build",
     "tauri": "node scripts/tauri.mjs"
   },
@@ -14,6 +15,7 @@
     "vite": "^8.4.1"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.13.0"
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0"
   }
 }

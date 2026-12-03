@@ -12,6 +12,25 @@ release is cut.
 
 ### Added
 
+- Setup wizard: Check this computer, Where to install, Windows (Windows 11 or
+  10 in Pro, Enterprise or LTSC, 38 languages, or your own ISO file), Account,
+  Resources (cores, memory, disk), Folder sharing, and Install, with a summary
+  of the machine beside every step. The install shows each step and what
+  Windows prints, can be left and come back to, and can be cancelled. The
+  ISO file you choose is used for the install only and removed from the
+  container afterwards.
+- On Btrfs (the Fedora default) the Windows disk folder is set to copy-on-write
+  free, which the Windows image asks for, so Windows setup does not stall on
+  it.
+- A small service inside Windows tells the app how the machine is doing. It
+  answers only requests that carry a secret chosen at install, and it is
+  what the install waits for before calling Windows ready. Windows is also set
+  up so apps can open in their own windows.
+- The Windows password is kept in your desktop's keyring (KWallet, GNOME
+  Keyring) when `secret-tool` is installed, and `winapps.conf` then gets a
+  command that fetches it, so no password sits in a file. Without a keyring the
+  password goes in `winapps.conf` (readable by you only), and the Setup page
+  says so.
 - Setup page: checks that this computer can run Windows (Podman, hardware
   virtualization, the network device, FreeRDP 3 with sound, memory, processor,
   and 32 GB of free disk space), and says what to do about each one that fails.

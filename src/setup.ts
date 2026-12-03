@@ -1,16 +1,162 @@
-// Setup page: whether this computer can run the Windows machine.
-import { api, errorText, type Check } from "./api";
+// Setup page: the wizard that sets up the Windows machine, and what the page
+// shows once Windows is installed or while it is being installed.
+import { open } from "@tauri-apps/plugin-dialog";
+import { api, errorText, type Check, type InstallStatus, type MachineConfig, type SetupOptions } from "./api";
+import { editionName, loadOptions } from "./options";
 import { el } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-let running = false;
+interface Draft {
+  installDir: string;
+  edition: string;
+  language: string;
+  iso: string | null;
+  username: string;
+  password: string;
+  confirm: string;
+  cores: number;
+  ram: number;
+  disk: number;
+  shareDir: string | null;
+}
+
+const STEPS = ["Check this computer", "Where to install", "Windows", "Account", "Resources", "Folder sharing", "Install"] as const;
+
+let draft: Draft;
+let base: MachineConfig;
+let options: SetupOptions;
+let checks: Check[] = [];
+let checking = false;
+let current = 0;
+let reached = 0;
+let poll: number | undefined;
+/** Shown under the buttons when the install could not be started. */
+let problem = "";
+/** Why the chosen install folder cannot be used, from the last check. */
+let folderProblem = "";
+
+const view = () => $("setup-view");
+
+// ---- Small form pieces ------------------------------------------------------------
+
+function field(name: string, control: HTMLElement, hint?: string): HTMLLabelElement {
+  const f = el("label", "field");
+  f.append(el("span", "name", name), control);
+  if (hint) f.append(el("span", "hint", hint));
+  return f;
+}
+
+function textInput(value: string, onInput: (v: string) => void, type: "text" | "password" = "text"): HTMLInputElement {
+  const i = el("input");
+  i.type = type;
+  i.value = value;
+  i.autocomplete = "off";
+  i.spellcheck = false;
+  i.addEventListener("input", () => onInput(i.value));
+  return i;
+}
+
+function numberInput(value: number, min: number, max: number, onInput: (v: number) => void): HTMLInputElement {
+  const i = el("input");
+  i.type = "number";
+  i.min = String(min);
+  i.max = String(max);
+  i.value = String(value);
+  i.addEventListener("input", () => onInput(Math.floor(Number(i.value))));
+  return i;
+}
+
+function button(text: string, className: string, onClick: () => void): HTMLButtonElement {
+  const b = el("button", className, text);
+  b.type = "button";
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+/** A path box with a Choose… button that opens the desktop's own chooser. */
+function pathField(name: string, value: string, hint: string, pick: () => Promise<string | null>, onChange: (v: string) => void): HTMLElement {
+  const box = el("div", "with-button");
+  const input = textInput(value, onChange);
+  box.append(
+    input,
+    button("Choose…", "btn", async () => {
+      const chosen = await pick();
+      if (chosen) {
+        input.value = chosen;
+        onChange(chosen);
+      }
+    }),
+  );
+  return field(name, box, hint);
+}
+
+async function chooseFolder(title: string): Promise<string | null> {
+  const r = await open({ directory: true, multiple: false, title });
+  return typeof r === "string" ? r : null;
+}
+
+async function chooseIso(): Promise<string | null> {
+  const r = await open({ multiple: false, title: "Choose a Windows ISO file", filters: [{ name: "ISO image", extensions: ["iso", "ISO"] }] });
+  return typeof r === "string" ? r : null;
+}
+
+// ---- What each step needs before "Next" ---------------------------------------------
+
+/** Why the step cannot be left yet, or null. */
+function stepProblem(i: number): string | null {
+  switch (i) {
+    case 0:
+      if (checking) return "Checking…";
+      if (checks.length === 0) return "The checks have not run yet.";
+      return checks.some((c) => c.status === "fail") ? "Fix the failed checks, then check again." : null;
+    case 1: {
+      const disk = checks.find((c) => c.id === "disk");
+      if (!draft.installDir.startsWith("/")) return "Enter the full path of the install folder.";
+      if (folderProblem) return folderProblem;
+      return disk?.status === "fail" ? disk.detail : null;
+    }
+    case 2:
+      return draft.edition === options.custom_edition && !draft.iso ? "Choose your ISO file, or pick one of the editions." : null;
+    case 3:
+      if (draft.username.trim() === "") return "Enter a user name.";
+      if (draft.password === "") return "Enter a password.";
+      return draft.password === draft.confirm ? null : "The two passwords are different.";
+    case 4: {
+      const threads = navigator.hardwareConcurrency || 2;
+      if (!(draft.cores >= 1 && draft.cores <= threads)) return `Processor cores must be between 1 and ${threads}.`;
+      if (!(draft.ram >= 2)) return "Windows needs at least 2 GB of memory.";
+      if (!(draft.disk >= 32)) return "The disk must be at least 32 GB.";
+      return null;
+    }
+    case 5:
+      return draft.shareDir === "" ? "Enter the folder to share, or choose not to share one." : null;
+    default:
+      return null;
+  }
+}
+
+function toConfig(): MachineConfig {
+  return {
+    ...base,
+    edition: draft.edition,
+    language: draft.language,
+    username: draft.username.trim(),
+    cpu_cores: draft.cores,
+    ram_gb: draft.ram,
+    disk_gb: draft.disk,
+    install_dir: draft.installDir.replace(/\/+$/, "") || "/",
+    share_dir: draft.shareDir,
+  };
+}
+
+// ---- The steps ------------------------------------------------------------------------
 
 function checkRow(c: Check): HTMLElement {
   const r = el("div", `row check ${c.status}`);
-  const mark = el("span", "mark", c.status === "ok" ? "✓" : "✕");
+  const mark = el("span", "mark", c.status === "ok" ? "✓" : c.status === "warn" ? "!" : "✕");
   mark.setAttribute("role", "img");
-  mark.setAttribute("aria-label", c.status === "ok" ? "Passed" : "Failed");
+  mark.setAttribute("aria-label", { ok: "Passed", warn: "Warning", fail: "Failed" }[c.status]);
   const label = el("div", "label");
   label.append(el("span", "title", c.title), el("span", "", c.detail));
   if (c.help) label.append(el("span", "help", c.help));
@@ -18,34 +164,423 @@ function checkRow(c: Check): HTMLElement {
   return r;
 }
 
-/** Where the machine will be installed: its saved folder, else the default one. */
-async function installDir(): Promise<string> {
-  const saved = await api.machineConfig().catch(() => null);
-  return saved?.install_dir ?? (await api.defaultMachineConfig()).install_dir;
+async function runChecks() {
+  checking = true;
+  render();
+  try {
+    checks = await api.runChecks(draft.installDir || null);
+  } catch (e) {
+    checks = [{ id: "run", title: "Checks", status: "fail", detail: `The checks could not run: ${errorText(e)}`, help: "" }];
+  }
+  checking = false;
+  render();
 }
 
-export async function runChecks() {
-  if (running) return;
-  running = true;
-  const list = $("checks");
-  const button = $<HTMLButtonElement>("checks-again");
-  const summary = $("checks-summary");
-  button.disabled = true;
-  summary.textContent = "Checking…";
-  try {
-    const checks = await api.runChecks(await installDir());
-    list.replaceChildren(...checks.map(checkRow));
-    const failed = checks.filter((c) => c.status === "fail").length;
-    summary.textContent = failed === 0 ? "This computer can run Windows." : failed === 1 ? "1 check failed." : `${failed} checks failed.`;
-  } catch (e) {
-    list.replaceChildren();
-    summary.textContent = `The checks could not run: ${errorText(e)}`;
-  } finally {
-    button.disabled = false;
-    running = false;
+function stepCheck(): HTMLElement {
+  const box = el("div");
+  box.append(el("h1", "", "Check this computer"), el("p", "lead", "Windows runs in a Podman container on this computer. These checks show whether it can."));
+  const list = el("div", "card rows");
+  list.setAttribute("aria-live", "polite");
+  list.append(...checks.map(checkRow));
+  if (checking) list.append(el("div", "row", "Checking…"));
+  box.append(list);
+  return box;
+}
+
+function stepWhere(): HTMLElement {
+  const box = el("div");
+  box.append(el("h1", "", "Where to install"), el("p", "lead", "The Windows disk and the install files live in this folder. It needs at least 32 GB free."));
+  const status = el("p", "muted", "");
+  const check = async () => {
+    try {
+      await api.checkInstallDir(draft.installDir);
+      folderProblem = "";
+    } catch (e) {
+      folderProblem = errorText(e);
+    }
+    checks = await api.runChecks(draft.installDir || null).catch(() => checks);
+    status.textContent = checks.find((c) => c.id === "disk")?.detail ?? "";
+    renderSummary();
+    showProblem(true);
+  };
+  box.append(
+    pathField("Install folder", draft.installDir, "A folder that does not exist yet is created.", () => chooseFolder("Choose the install folder"), (v) => {
+      draft.installDir = v;
+      void check();
+    }),
+    status,
+  );
+  void check();
+  return box;
+}
+
+function stepWindows(): HTMLElement {
+  const box = el("div");
+  box.append(el("h1", "", "Windows"), el("p", "lead", "Windows is downloaded from Microsoft when you install. You need a licence to use it after the trial period."));
+  const grid = el("div", "options");
+  grid.setAttribute("role", "group");
+  grid.setAttribute("aria-label", "Edition");
+  for (const [id, name] of options.editions.filter(([id]) => id !== options.custom_edition)) {
+    const b = el("button", "option", name);
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(draft.edition === id));
+    b.addEventListener("click", () => {
+      draft.edition = id;
+      draft.iso = null;
+      render();
+    });
+    grid.append(b);
+  }
+  const lang = el("select");
+  for (const l of options.languages) {
+    const o = el("option", "", l);
+    o.value = l;
+    lang.append(o);
+  }
+  lang.value = draft.language;
+  lang.addEventListener("change", () => {
+    draft.language = lang.value;
+    renderSummary();
+  });
+  const iso = el("div", "with-button");
+  const isoBox = textInput(draft.iso ?? "", (v) => {
+    draft.iso = v.trim() === "" ? null : v.trim();
+    draft.edition = draft.iso ? options.custom_edition : "11";
+    renderSummary();
+    showProblem(true);
+  });
+  isoBox.placeholder = "No file chosen";
+  iso.append(
+    isoBox,
+    button("Choose…", "btn", async () => {
+      const chosen = await chooseIso();
+      if (chosen) {
+        draft.iso = chosen;
+        draft.edition = options.custom_edition;
+        render();
+      }
+    }),
+  );
+  box.append(el("h2", "", "Edition"), grid, field("Language", lang), field("Or use your own ISO file", iso, "Used for this install only; it is not kept in the machine afterwards."));
+  return box;
+}
+
+function stepAccount(): HTMLElement {
+  const box = el("div");
+  box.append(el("h1", "", "Account"), el("p", "lead", "The Windows account your apps run under. You will not type this password every time: it is kept for you."));
+  const refresh = () => showProblem(true);
+  box.append(
+    field("User name", textInput(draft.username, (v) => ((draft.username = v), renderSummary(), refresh())), "Up to 20 characters."),
+    field("Password", textInput(draft.password, (v) => ((draft.password = v), refresh()), "password")),
+    field("Password again", textInput(draft.confirm, (v) => ((draft.confirm = v), refresh()), "password")),
+  );
+  return box;
+}
+
+function stepResources(): HTMLElement {
+  const threads = navigator.hardwareConcurrency || 2;
+  const box = el("div");
+  box.append(el("h1", "", "Resources"), el("p", "lead", "What the Windows machine may use while it runs. You can change this later in Settings."));
+  const refresh = () => {
+    renderSummary();
+    showProblem(true);
+  };
+  box.append(
+    field("Processor cores", numberInput(draft.cores, 1, threads, (v) => ((draft.cores = v), refresh())), `This computer has ${threads} threads. 2 to 4 is usual.`),
+    field("Memory (GB)", numberInput(draft.ram, 2, 1024, (v) => ((draft.ram = v), refresh())), "At least 2. 4 or more is comfortable."),
+    field("Disk (GB)", numberInput(draft.disk, 32, 65536, (v) => ((draft.disk = v), refresh())), "At least 32. The disk file grows only as Windows fills it."),
+  );
+  return box;
+}
+
+function stepSharing(): HTMLElement {
+  const box = el("div");
+  box.append(el("h1", "", "Folder sharing"), el("p", "lead", "A Linux folder can show up inside Windows as a network drive. Windows apps can then open and save your files."));
+  const mode = draft.shareDir === null ? "none" : draft.shareDir === options.home ? "home" : "other";
+  const choose = (value: string, text: string, on: () => void) => {
+    const label = el("label", "choice");
+    const radio = el("input");
+    radio.type = "radio";
+    radio.name = "share";
+    radio.checked = mode === value;
+    radio.addEventListener("change", on);
+    label.append(radio, text);
+    return label;
+  };
+  box.append(
+    choose("none", "Do not share a folder", () => ((draft.shareDir = null), render())),
+    ...(options.home ? [choose("home", `Share my home folder (${options.home})`, () => ((draft.shareDir = options.home), render()))] : []),
+    choose("other", "Share another folder", () => ((draft.shareDir = draft.shareDir && mode === "other" ? draft.shareDir : ""), render())),
+  );
+  if (mode === "other") {
+    box.append(
+      pathField("Folder to share", draft.shareDir ?? "", "Full path of an existing folder.", () => chooseFolder("Choose the folder to share"), (v) => {
+        draft.shareDir = v;
+        renderSummary();
+        showProblem(true);
+      }),
+    );
+  }
+  return box;
+}
+
+function reviewRows(): [string, string][] {
+  return [
+    ["Windows", `${editionName(draft.edition)}, ${draft.language}`],
+    ...(draft.iso ? ([["ISO file", draft.iso]] as [string, string][]) : []),
+    ["User name", draft.username],
+    ["Processor", `${draft.cores} cores`],
+    ["Memory", `${draft.ram} GB`],
+    ["Disk", `${draft.disk} GB`],
+    ["Install folder", draft.installDir],
+    ["Shared folder", draft.shareDir || "None"],
+  ];
+}
+
+function stepInstall(): HTMLElement {
+  const box = el("div");
+  box.append(el("h1", "", "Install"), el("p", "lead", "Everything is ready. Installing downloads Windows (several gigabytes) and can take 30 minutes or more."));
+  const list = el("div", "card rows");
+  for (const [name, value] of reviewRows()) {
+    const r = el("div", "row");
+    const label = el("div", "label");
+    label.append(el("span", "title", name));
+    r.append(label, el("span", "value", value));
+    list.append(r);
+  }
+  box.append(list);
+  const notes = el("ul", "muted");
+  notes.append(
+    el("li", "", "The Windows password is kept in your desktop's keyring when there is one."),
+    el("li", "", "~/.config/winapps/winapps.conf is updated so the command-line WinApps keeps working. A copy of the original is kept next to it."),
+  );
+  box.append(notes);
+  if (problem) box.append(el("p", "problem", problem));
+  const nav = el("div", "nav");
+  nav.append(
+    button("Back", "btn", () => go(current - 1)),
+    button("Install Windows", "btn primary", () => void install()),
+  );
+  box.append(nav);
+  return box;
+}
+
+// ---- Wizard frame ---------------------------------------------------------------------
+
+function nextButton(): HTMLButtonElement | null {
+  return document.querySelector<HTMLButtonElement>("#wizard-nav .primary");
+}
+
+/** Enables or disables Next for the current step, and says why when asked to. */
+function showProblem(say: boolean) {
+  const why = stepProblem(current);
+  const next = nextButton();
+  if (next) next.disabled = why !== null;
+  const line = document.getElementById("wizard-problem");
+  if (line) line.textContent = say || (current === 0 && !checking && checks.length > 0) || current === 1 ? (why ?? "") : "";
+}
+
+function go(i: number) {
+  current = Math.max(0, Math.min(STEPS.length - 1, i));
+  reached = Math.max(reached, current);
+  problem = "";
+  render();
+}
+
+function renderSummary() {
+  const box = document.getElementById("wizard-summary");
+  if (!box) return;
+  box.replaceChildren(el("h2", "", "Your Windows machine"));
+  const dl = el("dl");
+  const rows: [string, string][] = [
+    ["Edition", editionName(draft.edition)],
+    ["Language", draft.language],
+    ["User", draft.username || "—"],
+    ["CPU", `${draft.cores} cores`],
+    ["Memory", `${draft.ram} GB`],
+    ["Disk", `${draft.disk} GB`],
+    ["Folder", draft.installDir],
+    ["Sharing", draft.shareDir || "None"],
+  ];
+  for (const [k, v] of rows) dl.append(el("dt", "", k), el("dd", "", v));
+  box.append(dl);
+  if (checks.length > 0) {
+    const bad = checks.filter((c) => c.status === "fail").length;
+    box.append(el("p", "muted", bad === 0 ? "This computer can run Windows." : `${bad} check${bad === 1 ? "" : "s"} failed.`));
   }
 }
 
-export function startSetupPage() {
-  $("checks-again").addEventListener("click", () => void runChecks());
+function render() {
+  const root = view();
+  root.replaceChildren();
+  const wizard = el("div", "wizard");
+
+  const steps = el("ol", "steps");
+  steps.setAttribute("aria-label", "Setup steps");
+  STEPS.forEach((title, i) => {
+    const li = el("li", i < current ? "done" : i === current ? "current" : "");
+    const b = el("button");
+    b.type = "button";
+    b.disabled = i > reached;
+    if (i === current) b.setAttribute("aria-current", "step");
+    b.append(el("span", "num", i < current ? "✓" : String(i + 1)), title);
+    b.addEventListener("click", () => go(i));
+    li.append(b);
+    steps.append(li);
+  });
+
+  const main = el("div");
+  const body = [stepCheck, stepWhere, stepWindows, stepAccount, stepResources, stepSharing, stepInstall][current]();
+  main.append(body);
+  if (current < STEPS.length - 1) {
+    const n = el("div", "nav");
+    n.id = "wizard-nav";
+    if (current > 0) n.append(button("Back", "btn", () => go(current - 1)));
+    if (current === 0) {
+      const again = button("Check again", "btn", () => void runChecks());
+      again.disabled = checking;
+      n.append(again);
+    }
+    const next = button(`Next: ${STEPS[current + 1]}`, "btn primary", () => go(current + 1));
+    next.disabled = stepProblem(current) !== null;
+    n.append(next);
+    main.append(n);
+    const why = el("p", "problem", "");
+    why.id = "wizard-problem";
+    main.append(why);
+  }
+
+  const summary = el("aside", "card summary");
+  summary.id = "wizard-summary";
+  wizard.append(steps, main, summary);
+  root.append(wizard);
+  renderSummary();
+  if (current < STEPS.length - 1) showProblem(false);
+}
+
+// ---- Installing, installed ----------------------------------------------------------------
+
+async function install() {
+  problem = "";
+  const config = toConfig();
+  try {
+    await api.validateMachineConfig(config);
+    await api.installStart(config, draft.password, draft.iso);
+  } catch (e) {
+    problem = errorText(e);
+    render();
+    return;
+  }
+  draft.password = "";
+  draft.confirm = "";
+  showProgress();
+}
+
+const MARK: Record<string, string> = { waiting: "", running: "", done: "✓", failed: "✕", skipped: "–" };
+
+function renderProgress(status: InstallStatus) {
+  const root = view();
+  root.replaceChildren();
+  const box = el("div", "wide");
+  const title = status.done ? "Windows is ready" : status.error ? "The install stopped" : "Installing Windows";
+  box.append(el("h1", "", title));
+  if (status.running) box.append(el("p", "lead muted", "This takes a while. You can use other pages meanwhile, and leave this one."));
+  const list = el("ol", "card progress");
+  for (const s of status.steps) {
+    const li = el("li", s.state);
+    li.append(el("span", "mark", MARK[s.state]));
+    const text = el("div");
+    text.append(s.title);
+    if (s.detail) text.append(el("span", "detail", s.detail));
+    li.append(text);
+    list.append(li);
+  }
+  box.append(list);
+  if (status.error) box.append(el("p", "problem", status.error));
+  if (status.log.length > 0) {
+    const log = el("pre", "log", status.log.join("\n"));
+    log.setAttribute("aria-label", "What the install printed");
+    box.append(log);
+    queueMicrotask(() => (log.scrollTop = log.scrollHeight));
+  }
+  const actions = el("div", "actions");
+  if (status.browser_url) actions.append(button("Watch Windows in the browser", "btn", () => void api.openBrowserView()));
+  if (status.running) actions.append(button("Cancel install", "btn", () => void api.installCancel()));
+  if (status.done) actions.append(button("Go to the Machine page", "btn primary", () => $("tab-machine").click()));
+  if (status.error) {
+    actions.append(
+      button("Back to the setup", "btn", async () => {
+        await api.installReset();
+        await showWizard();
+      }),
+    );
+  }
+  box.append(actions);
+  root.append(box);
+}
+
+function showProgress() {
+  window.clearInterval(poll);
+  const tick = async () => {
+    const status = await api.installStatus().catch(() => null);
+    if (!status) return;
+    renderProgress(status);
+    if (!status.running) window.clearInterval(poll);
+  };
+  void tick();
+  poll = window.setInterval(() => void tick(), 1000);
+}
+
+async function showInstalled(config: MachineConfig) {
+  const root = view();
+  root.replaceChildren();
+  const box = el("div", "wide");
+  box.append(
+    el("h1", "", "Windows is set up"),
+    el("p", "lead", `${editionName(config.edition)} runs in the Podman container "winapps-manager". Start, stop and watch it on the Machine page.`),
+    button("Go to the Machine page", "btn primary", () => $("tab-machine").click()),
+  );
+  root.append(box);
+}
+
+async function showWizard() {
+  window.clearInterval(poll);
+  options = await loadOptions();
+  base = await api.defaultMachineConfig();
+  if (!draft) {
+    draft = {
+      installDir: base.install_dir,
+      edition: "11",
+      language: "English",
+      iso: null,
+      username: base.username,
+      password: "",
+      confirm: "",
+      cores: base.cpu_cores,
+      ram: base.ram_gb,
+      disk: base.disk_gb,
+      shareDir: null,
+    };
+  }
+  render();
+  if (checks.length === 0) void runChecks();
+}
+
+/** Called each time the Setup page is opened. */
+export async function openSetup() {
+  try {
+    const status = await api.installStatus();
+    if (status.running || status.error) {
+      showProgress();
+      return;
+    }
+    const saved = await api.machineConfig();
+    if (saved) {
+      await showInstalled(saved);
+      return;
+    }
+    await showWizard();
+  } catch (e) {
+    view().replaceChildren(el("p", "error", `The setup could not start: ${errorText(e)}`));
+  }
 }

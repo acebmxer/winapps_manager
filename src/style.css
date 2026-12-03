@@ -285,6 +285,7 @@ select {
   font-weight: 700;
   background: var(--ok);
 }
+.check.warn .mark { background: var(--warn); }
 .check.fail .mark { background: var(--bad); }
 .row .label .title { display: block; color: var(--text); font-size: 14px; font-weight: 600; }
 .check .label .help { display: block; margin-top: 4px; color: var(--text); }
@@ -300,3 +301,60 @@ select {
 .rows > .confirm:last-child { border-bottom: 0; }
 
 .groups .group + .group { margin-top: 24px; }
+
+/* Setup wizard: steps on the left, the current step, and a summary of the machine. */
+.wizard { display: grid; grid-template-columns: 230px minmax(0, 1fr) 300px; gap: 22px; max-width: 1240px; }
+.wizard h1 { margin: 0 0 4px; font-size: 20px; }
+.wizard .lead { margin: 0 0 14px; color: var(--text2); }
+
+.steps { display: flex; flex-direction: column; gap: 0; margin: 0; padding: 0; list-style: none; }
+.steps li { position: relative; }
+.steps li:not(:last-child)::after { content: ""; position: absolute; left: 11px; top: 28px; bottom: -6px; width: 2px; background: var(--line); }
+.steps button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 6px 0; border: 0; background: none; color: var(--text2); text-align: left; cursor: pointer; }
+.steps button:disabled { color: var(--text3); cursor: default; }
+.steps .num { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border: 2px solid var(--line); border-radius: 50%; background: var(--bg); font-size: 12px; font-weight: 700; }
+.steps li.done .num { border-color: var(--ok); background: var(--ok); color: #fff; }
+.steps li.current .num { border-color: var(--accent); color: var(--accent-text); }
+.steps li.current button { color: var(--text); font-weight: 700; }
+
+.field { display: block; margin: 0 0 16px; }
+.field > .name { display: block; margin-bottom: 5px; font-weight: 600; }
+.field > .hint { display: block; margin-top: 4px; color: var(--text3); font-size: 12.5px; }
+.field input[type="text"], .field input[type="password"], .field input[type="number"], .field select {
+  width: 100%; max-width: 460px; height: 34px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: var(--r); background: var(--panel);
+}
+.field input[type="number"] { max-width: 160px; }
+.field input:focus, .field select:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+.field .with-button { display: flex; gap: 8px; max-width: 560px; }
+.field .with-button input { flex: 1; max-width: none; }
+
+.options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+.option { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); text-align: left; cursor: pointer; }
+.option:hover { background: var(--hover); }
+.option[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.choice { display: block; margin: 0 0 10px; }
+.choice input { margin-right: 8px; }
+
+.nav { display: flex; gap: 10px; margin-top: 22px; }
+.problem { margin: 12px 0 0; color: var(--bad); }
+
+.summary { align-self: start; padding: 16px 18px; }
+.summary h2 { margin: 0 0 10px; }
+.summary dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; }
+.summary dt { color: var(--text3); }
+.summary dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+
+/* Install progress. */
+.progress { margin: 0 0 14px; padding: 0; list-style: none; }
+.progress li { display: flex; gap: 12px; padding: 9px 16px; border-bottom: 1px solid var(--line); }
+.progress li:last-child { border-bottom: 0; }
+.progress .mark { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: #fff; background: var(--off); }
+.progress li.done .mark { background: var(--ok); }
+.progress li.failed .mark { background: var(--bad); }
+.progress li.running .mark { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+.progress li.waiting, .progress li.skipped { color: var(--text3); }
+.progress .detail { display: block; color: var(--text3); font-size: 12.5px; overflow-wrap: anywhere; }
+@keyframes pulse { 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .progress li.running .mark { animation: none; } }
+.log { max-height: 220px; margin: 0 0 14px; padding: 10px 12px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -21,6 +21,8 @@ const FREERDP_FLATPAK: &str = "com.freerdp.FreeRDP";
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Ok,
+    /// Works, but not as well as it could; does not stop the install.
+    Warn,
     Fail,
 }
 
@@ -37,6 +39,10 @@ pub struct Check {
 
 fn pass(id: &'static str, title: &'static str, detail: impl Into<String>) -> Check {
     Check { id, title, status: Status::Ok, detail: detail.into(), help: String::new() }
+}
+
+fn warn(id: &'static str, title: &'static str, detail: impl Into<String>, help: impl Into<String>) -> Check {
+    Check { id, title, status: Status::Warn, detail: detail.into(), help: help.into() }
 }
 
 fn fail(id: &'static str, title: &'static str, detail: impl Into<String>, help: impl Into<String>) -> Check {
@@ -272,6 +278,19 @@ fn probe_podman() -> Check {
     check_podman(version, info)
 }
 
+fn check_keyring(result: Result<(), String>) -> Check {
+    const TITLE: &str = "Password storage";
+    match result {
+        Ok(()) => pass("keyring", TITLE, "The desktop keyring will keep the Windows password"),
+        Err(why) => warn(
+            "keyring",
+            TITLE,
+            format!("{why}. The Windows password will be kept in winapps.conf instead."),
+            "To keep it in your desktop's keyring instead, install secret-tool (Fedora: libsecret; Debian/Ubuntu: libsecret-tools; Arch: libsecret) and use KWallet or GNOME Keyring.",
+        ),
+    }
+}
+
 /// Runs every check. `install_dir` is where the machine would be installed.
 pub fn run(install_dir: &Path) -> Vec<Check> {
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
@@ -286,6 +305,7 @@ pub fn run(install_dir: &Path) -> Vec<Check> {
         check_ram(parse_mem_total_kb(&meminfo)),
         check_threads(std::thread::available_parallelism().map_or(1, |n| n.get())),
         check_disk(free_bytes(install_dir), install_dir),
+        check_keyring(crate::secret::available()),
     ]
 }
 
@@ -408,6 +428,14 @@ mod tests {
         let broken = check_podman(Some("podman version 4.9.0".into()), Some(Err("newuidmap: not found".into())));
         assert_eq!(broken.status, Status::Fail);
         assert!(broken.detail.contains("newuidmap") && broken.help.contains("subuid"));
+    }
+
+    #[test]
+    fn a_missing_keyring_is_a_warning_not_a_failure() {
+        assert_eq!(check_keyring(Ok(())).status, Status::Ok);
+        let warned = check_keyring(Err("secret-tool is not installed".into()));
+        assert_eq!(warned.status, Status::Warn);
+        assert!(warned.detail.contains("winapps.conf") && warned.help.contains("libsecret"));
     }
 
     #[test]

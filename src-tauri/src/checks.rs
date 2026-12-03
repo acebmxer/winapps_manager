@@ -217,7 +217,7 @@ fn probe_freerdp(program: &str) -> Option<FreerdpFound> {
 
 fn check_freerdp(found: &[FreerdpFound], flatpak: bool) -> Check {
     const TITLE: &str = "FreeRDP 3 with sound";
-    const HELP: &str = "Install FreeRDP 3 (Fedora: sudo dnf install freerdp; Debian/Ubuntu: sudo apt install freerdp3-x11; Arch: sudo pacman -S freerdp; or the Flatpak com.freerdp.FreeRDP).";
+    const HELP: &str = "Install FreeRDP 3 (Fedora: sudo dnf install freerdp; Debian/Ubuntu: sudo apt install freerdp3-x11; Arch: sudo pacman -S freerdp; openSUSE: sudo zypper install freerdp; or the Flatpak com.freerdp.FreeRDP).";
     let v = |f: &FreerdpFound| format!("{}.{}.{}", f.version.0, f.version.1, f.version.2);
     if let Some(f) = found.iter().find(|f| f.version.0 >= 3 && f.sound) {
         return pass("freerdp", TITLE, format!("{} {}", f.program, v(f)));
@@ -269,7 +269,7 @@ pub fn find_freerdp() -> Result<Launcher, String> {
 fn check_podman(version_output: Option<String>, info: Option<Result<String, String>>) -> Check {
     const TITLE: &str = "Podman";
     const HELP: &str =
-        "Install Podman (Fedora: sudo dnf install podman; Debian/Ubuntu: sudo apt install podman; Arch: sudo pacman -S podman).";
+        "Install Podman (Fedora: sudo dnf install podman; Debian/Ubuntu: sudo apt install podman; Arch: sudo pacman -S podman; openSUSE: sudo zypper install podman).";
     let Some(version_output) = version_output else {
         return fail("podman", TITLE, "Podman was not found", HELP);
     };
@@ -311,7 +311,7 @@ fn check_keyring(result: Result<(), String>) -> Check {
             "keyring",
             TITLE,
             format!("{why}. The Windows password will be kept in winapps.conf instead."),
-            "To keep it in your desktop's keyring instead, install secret-tool (Fedora: libsecret; Debian/Ubuntu: libsecret-tools; Arch: libsecret) and use KWallet or GNOME Keyring.",
+            "To keep it in your desktop's keyring instead, install secret-tool (Fedora: libsecret; Debian/Ubuntu: libsecret-tools; Arch: libsecret; openSUSE: secret-tool) and use KWallet or GNOME Keyring.",
         ),
     }
 }

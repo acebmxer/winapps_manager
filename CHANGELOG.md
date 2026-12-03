@@ -110,7 +110,8 @@ release is cut.
   says so.
 - Setup page: checks that this computer can run Windows (Podman, hardware
   virtualization, the network device, FreeRDP 3 with sound, memory, processor,
-  and 32 GB of free disk space), and says what to do about each one that fails.
+  and 32 GB of free disk space), and says what to do about each one that fails
+  (with the install command for Fedora, Debian/Ubuntu, Arch and openSUSE).
 - Machine page and power button: the status shows whether the Windows machine
   is running, paused, stopped or stopped with an error, and you can start,
   stop, restart, pause and resume it. The machine is a rootless Podman

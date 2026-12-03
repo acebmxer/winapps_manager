@@ -39,7 +39,7 @@ the same `~/.config/winapps/winapps.conf`.
   </tr>
 </table>
 
-*The UI sample the app is being built to match. Click a picture to see it full
+*The UI sample the app was built to match. Click a picture to see it full
 size.*
 
 > **Status: early development, no release yet.** The app window opens with
@@ -84,9 +84,19 @@ with its own look:
 Linux with KVM enabled, Podman, and FreeRDP 3 with sound support. To keep the
 Windows password in your desktop's keyring (KWallet or GNOME Keyring) instead
 of in `winapps.conf`, install `secret-tool` (Fedora: `libsecret`;
-Debian/Ubuntu: `libsecret-tools`). Tested
-desktops: KDE Plasma on Fedora. Other distros and desktops (GNOME, XFCE and
-the rest) are meant to work and are packaged as AppImage, `.deb` and `.rpm`.
+Debian/Ubuntu: `libsecret-tools`). Used
+day to day on KDE Plasma on Fedora. The packages install and start on Ubuntu
+24.04, Fedora, openSUSE Tumbleweed and Arch (tested in containers, without a
+real desktop); other desktops (GNOME, XFCE and the rest) are meant to work.
+
+| Distro | Podman | FreeRDP 3 | Keyring tool |
+|---|---|---|---|
+| Fedora | `podman` | `freerdp` | `libsecret` |
+| Debian / Ubuntu 24.04 and newer | `podman` | `freerdp3-x11` | `libsecret-tools` |
+| Arch | `podman` | `freerdp` | `libsecret` |
+| openSUSE | `podman` | `freerdp` | `secret-tool` |
+
+Ubuntu 22.04 has no FreeRDP 3 package; use the Flatpak `com.freerdp.FreeRDP`.
 
 ## Tech
 
@@ -107,6 +117,7 @@ Podman or Docker (the script then builds it in a Go container).
 | Fedora | `sudo dnf install rust cargo webkit2gtk4.1-devel gtk3-devel libsoup3-devel librsvg2-devel openssl-devel gcc pkgconf-pkg-config` |
 | Debian / Ubuntu | `sudo apt install curl libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libssl-dev build-essential pkg-config` |
 | Arch | `sudo pacman -S rust webkit2gtk-4.1 gtk3 libsoup3 librsvg openssl base-devel` |
+| openSUSE | `sudo zypper install rust cargo webkitgtk3-devel gtk3-devel libsoup-devel librsvg-devel libopenssl-devel gcc pkgconf-pkg-config` |
 
 On Debian/Ubuntu, install Rust with [rustup](https://rustup.rs) and Node.js
 22 from [nodejs.org](https://nodejs.org) instead of apt; the packaged versions

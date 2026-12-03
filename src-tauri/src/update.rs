@@ -777,11 +777,12 @@ mod tests {
 
     #[test]
     fn the_release_files_are_named_as_the_release_workflow_names_them() {
-        let workflow = include_str!("../../.github/workflows/release.yml");
+        // The Release and Build workflows both build the files through this one action.
+        let workflow = include_str!("../../.github/actions/build-packages/action.yml");
         for name in
             ["winapps-manager_${version}_amd64.deb", "winapps-manager-${version}-1.x86_64.rpm", "winapps-manager_${version}_amd64.AppImage"]
         {
-            assert!(workflow.contains(name), "release.yml no longer makes {name}");
+            assert!(workflow.contains(name), "the build-packages action no longer makes {name}");
         }
     }
 

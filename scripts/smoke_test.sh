@@ -45,7 +45,7 @@ case "$distro" in
         image=registry.opensuse.org/opensuse/tumbleweed:latest
         pkg=$(find_one '*.rpm')
         install="zypper --non-interactive --quiet install --allow-unsigned-rpm \
-            \"/b/$pkg\" xorg-x11-server-Xvfb shadow"
+            \"/b/$pkg\" xorg-x11-server-Xvfb shadow findutils"
         ;;
     arch)
         image=docker.io/library/archlinux:latest

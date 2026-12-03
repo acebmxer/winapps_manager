@@ -1,6 +1,8 @@
 mod accent;
 mod applog;
 mod apps;
+mod autostart;
+mod change;
 mod checks;
 mod guest;
 mod install;
@@ -8,8 +10,10 @@ mod live;
 mod machine;
 mod oem;
 mod podman;
+mod rdp_args;
 mod secret;
 mod settings;
+mod usb;
 mod winapps_conf;
 mod window_state;
 
@@ -39,6 +43,9 @@ pub fn run() {
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 window_state::restore(&window);
+            }
+            if autostart::requested() {
+                autostart::run(app.handle());
             }
             Ok(())
         })
@@ -85,6 +92,13 @@ pub fn run() {
             podman::machine_pause,
             podman::machine_unpause,
             podman::machine_remove,
+            change::machine_change,
+            change::host_resources,
+            change::smartcard_service,
+            usb::usb_list,
+            usb::usb_set,
+            autostart::get_autostart,
+            autostart::set_autostart,
             winapps_conf::get_winapps_conf,
             winapps_conf::preview_winapps_sync,
             winapps_conf::sync_winapps_conf,

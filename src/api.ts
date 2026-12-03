@@ -23,6 +23,8 @@ export interface MachineConfig {
   guest_port: number;
   guest_token: string;
   keyring: boolean;
+  usb_passthrough: boolean;
+  usb_devices: { vendor_id: number; product_id: number; name: string }[];
 }
 
 export interface Check {
@@ -135,6 +137,37 @@ export interface CustomAppInput {
   icon: string | null;
 }
 
+/** What the settings change on an existing machine (it is made again). */
+export interface MachineChange {
+  cpu_cores: number;
+  ram_gb: number;
+  share_dir: string | null;
+  usb_passthrough: boolean;
+}
+
+export interface HostResources {
+  threads: number;
+  ram_gb: number;
+}
+
+export interface UsbRow {
+  vendor_id: number;
+  product_id: number;
+  name: string;
+  plugged: boolean;
+  in_windows: boolean;
+  allowed: boolean;
+  /** The udev rule that gives this user access, when the device is not allowed. */
+  rule: string | null;
+}
+
+export interface UsbView {
+  enabled: boolean;
+  running: boolean;
+  devices: UsbRow[];
+  rule_file: string;
+}
+
 export type MachineAction = "start" | "stop" | "restart" | "pause" | "unpause";
 
 export const api = {
@@ -165,6 +198,14 @@ export const api = {
   appIconFromWindows: (path: string) => invoke<string | null>("app_icon_from_windows", { path }),
   containerLog: (lines: number) => invoke<string>("container_log", { lines }),
   appLog: () => invoke<string>("get_app_log"),
+  machineChange: (change: MachineChange) => invoke<void>("machine_change", { change }),
+  smartcardService: () => invoke<boolean>("smartcard_service"),
+  hostResources: () => invoke<HostResources>("host_resources"),
+  usbList: () => invoke<UsbView>("usb_list"),
+  usbSet: (row: { vendor_id: number; product_id: number; name: string }, on: boolean) =>
+    invoke<void>("usb_set", { vendorId: row.vendor_id, productId: row.product_id, name: row.name, on }),
+  getAutostart: () => invoke<boolean>("get_autostart"),
+  setAutostart: (on: boolean) => invoke<void>("set_autostart", { on }),
   winappsConf: () => invoke<WinappsConf>("get_winapps_conf"),
   previewWinappsSync: () => invoke<Change[]>("preview_winapps_sync"),
   syncWinappsConf: () => invoke<Change[]>("sync_winapps_conf"),

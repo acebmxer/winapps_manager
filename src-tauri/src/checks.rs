@@ -117,7 +117,7 @@ fn check_tun(access: Access) -> Check {
 // ---- Memory, processor, disk -------------------------------------------------
 
 /// `MemTotal` from /proc/meminfo, in kB.
-fn parse_mem_total_kb(meminfo: &str) -> Option<u64> {
+pub(crate) fn parse_mem_total_kb(meminfo: &str) -> Option<u64> {
     let line = meminfo.lines().find(|l| l.starts_with("MemTotal:"))?;
     line.split_whitespace().nth(1)?.parse().ok()
 }

@@ -1,11 +1,13 @@
 import "./style.css";
-import { invoke } from "@tauri-apps/api/core";
-import { applyTheme, cachedTheme, type Theme } from "./theme";
+import { applyTheme, type Theme } from "./theme";
 import { refreshMachine, startMachinePage } from "./machine";
 import { openApps, startAppsPage } from "./apps";
 import { openLogs, startLogsPage } from "./logs";
 import { openSetup } from "./setup";
 import { renderWinapps } from "./winapps";
+import { loadSettings, onSettings, saveSettings, settings, type Settings } from "./prefs";
+import { openDevices, startDevicesPage } from "./devices";
+import { renderMachineSettings } from "./machine_settings";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -18,7 +20,11 @@ const onShow: Record<string, () => void> = {
   "tab-apps": () => void openApps(),
   "tab-machine": () => void refreshMachine(),
   "tab-setup": () => void openSetup(),
-  "tab-settings": () => void renderWinapps(),
+  "tab-devices": () => void openDevices(),
+  "tab-settings": () => {
+    void renderMachineSettings();
+    void renderWinapps();
+  },
   "tab-logs": openLogs,
 };
 
@@ -47,36 +53,47 @@ $("tab-apps").parentElement!.addEventListener("keydown", (e) => {
 
 // ---- Settings --------------------------------------------------------------
 
-interface Settings {
-  theme: Theme;
-  /** How large app windows are drawn, in percent. */
-  app_scale: number;
-}
-
-let settings: Settings = { theme: cachedTheme(), app_scale: 100 };
-
 // Paint the last theme straight away; the saved settings confirm it below.
 applyTheme(settings.theme);
 
 const themeSelect = $<HTMLSelectElement>("theme");
 const settingsError = $<HTMLParagraphElement>("settings-error");
 
-async function save(next: Settings) {
-  try {
-    await invoke("save_settings", { settings: next });
-    settings = next;
-    settingsError.hidden = true;
-  } catch (e) {
-    settingsError.textContent = `Could not save the settings: ${e}`;
-    settingsError.hidden = false;
-  }
+/** Saves a change and shows what went wrong. Returns whether it was saved. */
+async function save(patch: Partial<Settings>): Promise<boolean> {
+  const problem = await saveSettings(patch);
+  settingsError.textContent = problem ?? "";
+  settingsError.hidden = problem === null;
+  return problem === null;
 }
 
 themeSelect.addEventListener("change", async () => {
   const theme = themeSelect.value as Theme;
   applyTheme(theme);
-  await save({ ...settings, theme });
+  await save({ theme });
 });
+
+// Every row with a data-setting saves its own value when it changes.
+for (const input of Array.from(document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("[data-setting]"))) {
+  const key = input.dataset.setting as keyof Settings;
+  input.addEventListener("change", async () => {
+    const value = input instanceof HTMLInputElement && input.type === "checkbox" ? input.checked : input.dataset.type === "number" ? Number(input.value) : input.value;
+    await save({ [key]: value });
+    showSetting(input, key);
+  });
+}
+
+function showSetting(input: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, key: keyof Settings) {
+  const value = settings[key];
+  if (input instanceof HTMLInputElement && input.type === "checkbox") input.checked = value === true;
+  else input.value = String(value);
+}
+
+function showSettings() {
+  for (const input of Array.from(document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("[data-setting]"))) {
+    showSetting(input, input.dataset.setting as keyof Settings);
+  }
+}
 
 // Application scaling: the sizes people usually want, and the saved one when it is another.
 const APP_SCALES = [100, 125, 140, 150, 175, 180, 200, 250, 300, 400, 500];
@@ -96,7 +113,7 @@ function fillAppScale() {
 }
 
 appScaleSelect.addEventListener("change", async () => {
-  await save({ ...settings, app_scale: Number(appScaleSelect.value) });
+  await save({ app_scale: Number(appScaleSelect.value) });
   // A refused change leaves the saved size showing.
   appScaleSelect.value = String(settings.app_scale);
 });
@@ -119,15 +136,17 @@ $<HTMLInputElement>("settings-search").addEventListener("input", (e) => {
   let any = false;
   for (const group of groups) {
     let shown = 0;
+    // Advanced groups stay out of sight, and out of the results, until they are switched on.
+    const off = group.classList.contains("adv") && !settings.advanced;
     const name = (group.querySelector("h2")?.textContent ?? "").toLowerCase();
     for (const row of Array.from(group.querySelectorAll<HTMLElement>(".row"))) {
       const text = name + " " + (row.querySelector(".label")?.textContent ?? "").toLowerCase();
       row.hidden = !words.every((w) => text.includes(w));
       if (!row.hidden) shown++;
     }
-    group.hidden = shown === 0;
-    cats.find((c) => c.dataset.cat === group.dataset.cat)!.hidden = shown === 0;
-    any ||= shown > 0;
+    group.hidden = off || shown === 0;
+    cats.find((c) => c.dataset.cat === group.dataset.cat)!.hidden = off || shown === 0;
+    any ||= !off && shown > 0;
   }
   $("settings-none").hidden = any;
 });
@@ -135,17 +154,16 @@ $<HTMLInputElement>("settings-search").addEventListener("input", (e) => {
 // ---- Start-up ----------------------------------------------------------------
 
 async function start() {
-  try {
-    settings = await invoke<Settings>("get_settings");
-  } catch {
-    // Defaults stay; a saved change will write a fresh file.
-  }
+  await loadSettings();
   themeSelect.value = settings.theme;
   applyTheme(settings.theme);
   fillAppScale();
+  showSettings();
 }
 
+onSettings(showSettings);
 startMachinePage();
 startLogsPage();
 startAppsPage();
+startDevicesPage();
 void start();

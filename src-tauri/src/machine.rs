@@ -90,6 +90,10 @@ pub const LANGUAGES: [&str; 38] = [
 /// The port the guest service listens on inside Windows.
 pub const GUEST_PORT_IN_WINDOWS: u16 = 7148;
 
+/// Where QEMU's control channel (QMP) listens inside the container. It is not
+/// published: only `podman exec` reaches it. Used to plug USB devices in and out.
+pub const QMP_PORT_IN_CONTAINER: u16 = 7101;
+
 /// First port tried for the machine. WinBoat reserves 47270-47374, so this
 /// starts above it and a machine of that app can run next to this one.
 const FIRST_PORT: u16 = 47400;
@@ -125,6 +129,13 @@ pub struct MachineConfig {
     /// `winapps-manager --askpass` to get it) instead of as `RDP_PASS` in the file.
     #[serde(default)]
     pub keyring: bool,
+    /// USB devices can be passed to Windows. A container cannot get a device
+    /// folder after it is made, so changing this makes the container again.
+    #[serde(default)]
+    pub usb_passthrough: bool,
+    /// The USB devices to hand to Windows whenever it runs and they are plugged in.
+    #[serde(default)]
+    pub usb_devices: Vec<crate::usb::UsbPick>,
 }
 
 impl MachineConfig {
@@ -145,6 +156,8 @@ impl MachineConfig {
             guest_port: FIRST_PORT + 2,
             guest_token: String::new(),
             keyring: false,
+            usb_passthrough: false,
+            usb_devices: Vec::new(),
         }
     }
 
@@ -183,6 +196,9 @@ impl MachineConfig {
             if !Path::new(share).is_absolute() || share.contains(['\0', '\n', '\r', ':', ',']) {
                 return Err("The shared folder must be a full path without any of : , or a line break".to_string());
             }
+        }
+        if self.usb_devices.len() > crate::usb::MAX_SAVED {
+            return Err(format!("At most {} USB devices can be kept", crate::usb::MAX_SAVED));
         }
         let ports = [self.rdp_port, self.web_port, self.guest_port];
         if ports.iter().any(|p| *p < 1024) {
@@ -249,6 +265,11 @@ impl MachineConfig {
             format!("127.0.0.1:{}:{GUEST_PORT_IN_WINDOWS}/tcp", self.guest_port),
         ] {
             args.extend(["-p".to_string(), publish]);
+        }
+
+        if self.usb_passthrough {
+            args.extend(["--device".to_string(), "/dev/bus/usb".to_string()]);
+            args.extend(["-e".to_string(), format!("QMP={QMP_PORT_IN_CONTAINER}")]);
         }
 
         args.extend(["-v".to_string(), format!("{dir}/storage:/storage")]);
@@ -442,7 +463,38 @@ mod tests {
             guest_port: 47402,
             guest_token: "0123456789abcdef0123456789abcdef".into(),
             keyring: true,
+            usb_passthrough: false,
+            usb_devices: Vec::new(),
         }
+    }
+
+    #[test]
+    fn usb_passthrough_adds_the_device_folder_and_the_control_channel_only_when_on() {
+        let off = cfg().create_args(None);
+        assert!(!pairs(&off, "--device").contains(&"/dev/bus/usb".to_string()));
+        assert!(!pairs(&off, "-e").iter().any(|e| e.starts_with("QMP=")));
+        let on = MachineConfig { usb_passthrough: true, ..cfg() }.create_args(None);
+        assert_eq!(pairs(&on, "--device"), ["/dev/kvm", "/dev/net/tun", "/dev/bus/usb"]);
+        assert!(pairs(&on, "-e").contains(&format!("QMP={QMP_PORT_IN_CONTAINER}")));
+        assert!(!on.iter().any(|a| a.contains("7101:")), "the control channel is never published");
+    }
+
+    #[test]
+    fn too_many_kept_usb_devices_are_refused() {
+        let pick = |i: u16| crate::usb::UsbPick { vendor_id: i, product_id: i, name: "x".into() };
+        let ok = MachineConfig { usb_devices: (0..16).map(pick).collect(), ..cfg() };
+        assert_eq!(ok.validate(), Ok(()));
+        let many = MachineConfig { usb_devices: (0..17).map(pick).collect(), ..cfg() };
+        assert!(many.validate().is_err());
+    }
+
+    #[test]
+    fn a_machine_file_from_before_usb_still_loads() {
+        let mut v = serde_json::to_value(cfg()).unwrap();
+        v.as_object_mut().unwrap().remove("usb_passthrough");
+        v.as_object_mut().unwrap().remove("usb_devices");
+        let back: MachineConfig = serde_json::from_value(v).unwrap();
+        assert!(!back.usb_passthrough && back.usb_devices.is_empty());
     }
 
     #[test]

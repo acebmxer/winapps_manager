@@ -8,7 +8,7 @@ use tauri::{AppHandle, Manager};
 
 const THEMES: [&str; 3] = ["system", "light", "dark"];
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     /// "system" follows the desktop's light or dark setting.
     #[serde(default = "default_theme")]
@@ -16,6 +16,30 @@ pub struct Settings {
     /// How large app windows are drawn, in percent of normal.
     #[serde(default = "default_app_scale")]
     pub(crate) app_scale: u32,
+    /// How large Windows draws the whole desktop (FreeRDP `/scale`): 100, 140 or 180.
+    #[serde(default = "default_app_scale")]
+    pub(crate) display_scale: u32,
+    /// Screens used by the whole desktop: "none" (one), "multi" or "span".
+    #[serde(default = "default_monitors")]
+    pub(crate) multi_monitor: String,
+    /// Pass smart card readers on to Windows.
+    #[serde(default)]
+    pub(crate) smartcard: bool,
+    /// The user's own FreeRDP arguments, one per line (see `rdp_args`).
+    #[serde(default)]
+    pub(crate) freerdp_args: String,
+    /// Ask Windows now and then whether someone is signed in over Remote Desktop.
+    #[serde(default = "yes")]
+    pub(crate) rdp_monitoring: bool,
+    /// Show the settings that most people never need.
+    #[serde(default)]
+    pub(crate) advanced: bool,
+    /// Offer the features that are new and less proven (USB devices).
+    #[serde(default)]
+    pub(crate) experimental: bool,
+    /// Draw this app's own pages without movement.
+    #[serde(default)]
+    pub(crate) reduce_motion: bool,
 }
 
 /// Application scaling can be anything FreeRDP takes for `/scale-desktop`.
@@ -29,9 +53,28 @@ fn default_app_scale() -> u32 {
     100
 }
 
+fn default_monitors() -> String {
+    "none".to_string()
+}
+
+fn yes() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: default_theme(), app_scale: default_app_scale() }
+        Settings {
+            theme: default_theme(),
+            app_scale: default_app_scale(),
+            display_scale: default_app_scale(),
+            multi_monitor: default_monitors(),
+            smartcard: false,
+            freerdp_args: String::new(),
+            rdp_monitoring: true,
+            advanced: false,
+            experimental: false,
+            reduce_motion: false,
+        }
     }
 }
 
@@ -43,6 +86,13 @@ impl Settings {
         if !APP_SCALES.contains(&self.app_scale) {
             return Err(format!("Application scaling has to be between {} and {} percent", APP_SCALES.start(), APP_SCALES.end()));
         }
+        if !crate::rdp_args::DISPLAY_SCALES.contains(&self.display_scale) {
+            return Err("Display scaling has to be 100, 140 or 180 percent".to_string());
+        }
+        if !crate::rdp_args::MONITOR_MODES.contains(&self.multi_monitor.as_str()) {
+            return Err(format!("Unknown monitor setting: {}", self.multi_monitor));
+        }
+        crate::rdp_args::parse_extra(&self.freerdp_args)?;
         Ok(())
     }
 }
@@ -134,6 +184,26 @@ mod tests {
     }
 
     #[test]
+    fn the_remote_settings_are_checked_and_old_files_get_defaults() {
+        let d = Settings::default();
+        assert_eq!((d.display_scale, d.multi_monitor.as_str(), d.smartcard, d.rdp_monitoring), (100, "none", false, true));
+        assert!(!d.advanced && !d.experimental && !d.reduce_motion && d.freerdp_args.is_empty());
+        for good in [100, 140, 180] {
+            assert!(Settings { display_scale: good, ..Settings::default() }.validate().is_ok(), "{good}");
+        }
+        for bad in [0, 120, 200] {
+            assert!(Settings { display_scale: bad, ..Settings::default() }.validate().is_err(), "{bad}");
+        }
+        assert!(Settings { multi_monitor: "span".into(), ..Settings::default() }.validate().is_ok());
+        assert!(Settings { multi_monitor: "three".into(), ..Settings::default() }.validate().is_err());
+        assert!(Settings { freerdp_args: "/sound:rate:44100".into(), ..Settings::default() }.validate().is_ok());
+        assert!(Settings { freerdp_args: "/v:elsewhere".into(), ..Settings::default() }.validate().is_err());
+        assert_eq!(parse(r#"{"theme": "dark", "app_scale": 150}"#).display_scale, 100, "a file from before these settings");
+        assert!(parse(r#"{"smartcard": true, "advanced": true}"#).smartcard);
+        assert_eq!(parse(r#"{"freerdp_args": "/v:x"}"#), Settings::default(), "a bad argument is not kept");
+    }
+
+    #[test]
     fn bad_files_give_defaults() {
         assert_eq!(parse(""), Settings::default());
         assert_eq!(parse("not json"), Settings::default());
@@ -143,7 +213,7 @@ mod tests {
 
     #[test]
     fn saved_file_loads_back() {
-        let s = Settings { theme: "dark".into(), app_scale: 150 };
+        let s = Settings { theme: "dark".into(), app_scale: 150, ..Settings::default() };
         assert_eq!(parse(&serde_json::to_string_pretty(&s).unwrap()), s);
     }
 

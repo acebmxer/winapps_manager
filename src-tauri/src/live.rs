@@ -12,7 +12,7 @@ use crate::checks::{self, Launcher};
 use crate::guest::{self, Metrics, WindowsInfo};
 use crate::machine::{self, MachineConfig};
 use crate::podman::Podman;
-use crate::{applog, secret, winapps_conf};
+use crate::{applog, rdp_args, secret, winapps_conf};
 
 /// The machine whose settings are saved, or why there is none.
 pub(crate) fn saved(app: &AppHandle) -> Result<MachineConfig, String> {
@@ -61,6 +61,7 @@ pub struct Live {
 #[tauri::command]
 pub async fn machine_live(app: AppHandle) -> Result<Live, String> {
     let cfg = saved(&app)?;
+    let monitor_rdp = crate::settings::get_settings(app.clone()).rdp_monitoring;
     tauri::async_runtime::spawn_blocking(move || {
         if !guest::healthy(cfg.guest_port, &cfg.guest_token) {
             return Live { guest_online: false, metrics: None, rdp_connected: None };
@@ -70,7 +71,11 @@ pub async fn machine_live(app: AppHandle) -> Result<Live, String> {
             connected: bool,
         }
         let metrics = guest::json::<Metrics>(cfg.guest_port, &cfg.guest_token, "/metrics").ok().flatten();
-        let rdp_connected = guest::json::<Rdp>(cfg.guest_port, &cfg.guest_token, "/rdp/status").ok().flatten().map(|r| r.connected);
+        let rdp_connected = if monitor_rdp {
+            guest::json::<Rdp>(cfg.guest_port, &cfg.guest_token, "/rdp/status").ok().flatten().map(|r| r.connected)
+        } else {
+            None
+        };
         Live { guest_online: true, metrics, rdp_connected }
     })
     .await
@@ -205,11 +210,12 @@ pub(crate) fn password_for(cfg: &MachineConfig) -> Result<String, String> {
 #[tauri::command]
 pub async fn open_desktop(app: AppHandle) -> Result<(), String> {
     let cfg = saved(&app)?;
+    let settings = crate::settings::get_settings(app.clone());
     let result = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         move || {
             let launcher = checks::find_freerdp()?;
-            let text = desktop_arguments(&cfg, &password_for(&cfg)?)?;
+            let text = rdp_args::apply(&desktop_arguments(&cfg, &password_for(&cfg)?)?, &settings, true)?;
             spawn_freerdp(&launcher, &text, move |end| applog::record(&app, &end))
         }
     })

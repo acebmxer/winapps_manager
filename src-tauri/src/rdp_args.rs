@@ -1,0 +1,174 @@
+//! The FreeRDP arguments the user chooses in Settings (display scale, monitors,
+//! smart cards, their own lines), added to what the app already sends.
+//!
+//! FreeRDP reads one argument per line from its standard input. An argument is
+//! known by its name: `/sound`, `/sound:rate:44100` and `-sound` are all
+//! "sound". A line of the user's with the name of one the app sends takes its
+//! place; any other line is added.
+
+use crate::settings::Settings;
+
+/// What FreeRDP is told about the screens, for the whole desktop.
+pub const MONITOR_MODES: [&str; 3] = ["none", "multi", "span"];
+
+/// `/scale` takes only these three sizes.
+pub const DISPLAY_SCALES: [u32; 3] = [100, 140, 180];
+
+/// Arguments that say where to connect and who signs in. Changing them would
+/// send the Windows password somewhere else or break opening apps.
+const PROTECTED: [&str; 5] = ["v", "u", "p", "app", "args-from"];
+
+const MAX_LINES: usize = 40;
+const MAX_LINE: usize = 400;
+
+/// The part of an argument that names it: no leading `/`, `+` or `-`, and
+/// nothing from the first `:` or `=` on.
+pub fn name_of(arg: &str) -> &str {
+    let arg = arg.trim_start_matches(['/', '+', '-']);
+    arg.split([':', '=']).next().unwrap_or("")
+}
+
+/// The user's own arguments, one per line, checked. Blank lines are dropped.
+pub fn parse_extra(text: &str) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.chars().count() > MAX_LINE || line.contains(|c: char| c.is_control()) {
+            return Err(format!("This FreeRDP argument is not valid: {}", line.chars().take(60).collect::<String>()));
+        }
+        if !line.starts_with(['/', '+', '-']) || name_of(line).is_empty() {
+            return Err(format!("A FreeRDP argument starts with /, + or - and a name, for example /sound:rate:44100 (not \"{line}\")"));
+        }
+        if PROTECTED.contains(&name_of(line)) {
+            return Err(format!("{line} cannot be changed here: it says where Windows is or who signs in"));
+        }
+        lines.push(line.to_string());
+    }
+    if lines.len() > MAX_LINES {
+        return Err(format!("At most {MAX_LINES} FreeRDP arguments"));
+    }
+    Ok(lines)
+}
+
+/// `defaults` with each of `extra` in place of the default of the same name, or added at the end.
+pub fn merge(defaults: Vec<String>, extra: &[String]) -> Vec<String> {
+    let mut out = defaults;
+    for line in extra {
+        match out.iter().position(|d| name_of(d) == name_of(line)) {
+            Some(i) => out[i] = line.clone(),
+            None => out.push(line.clone()),
+        }
+    }
+    out
+}
+
+/// What the settings add to the arguments of a window: `desktop` is the whole
+/// Windows desktop, otherwise one app. The screens only matter for the desktop.
+fn chosen(settings: &Settings, desktop: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    if desktop {
+        if settings.display_scale != 100 {
+            lines.push(format!("/scale:{}", settings.display_scale));
+        }
+        match settings.multi_monitor.as_str() {
+            "multi" => lines.push("/multimon".to_string()),
+            "span" => lines.push("/span".to_string()),
+            _ => {}
+        }
+    }
+    if settings.smartcard {
+        lines.push("/smartcard".to_string());
+    }
+    lines
+}
+
+/// `text` (FreeRDP's arguments, one per line) with the settings' arguments
+/// added and the user's own lines applied last.
+pub fn apply(text: &str, settings: &Settings, desktop: bool) -> Result<String, String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    lines.extend(chosen(settings, desktop));
+    let extra = parse_extra(&settings.freerdp_args)?;
+    Ok(merge(lines, &extra).join("\n") + "\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(change: impl FnOnce(&mut Settings)) -> Settings {
+        let mut s = Settings::default();
+        change(&mut s);
+        s
+    }
+
+    #[test]
+    fn an_argument_is_known_by_its_name() {
+        assert_eq!(name_of("/sound"), "sound");
+        assert_eq!(name_of("/sound:rate:44100"), "sound");
+        assert_eq!(name_of("+clipboard"), "clipboard");
+        assert_eq!(name_of("-clipboard"), "clipboard");
+        assert_eq!(name_of("/scale-desktop:200"), "scale-desktop");
+        assert_eq!(name_of("/title=x"), "title");
+    }
+
+    #[test]
+    fn the_users_lines_are_checked() {
+        assert_eq!(parse_extra("/sound:rate:44100\n\n  +fonts  \n").unwrap(), ["/sound:rate:44100", "+fonts"]);
+        assert_eq!(parse_extra("").unwrap(), Vec::<String>::new());
+        for bad in ["sound", "/", "+", "/v:evil", "/u:x", "/p:x", "+app", "/args-from:file", "/x\u{7}y"] {
+            assert!(parse_extra(bad).is_err(), "{bad:?}");
+        }
+        assert!(parse_extra(&"/x\n".repeat(41)).is_err());
+        assert!(parse_extra(&format!("/{}", "a".repeat(401))).is_err());
+    }
+
+    #[test]
+    fn a_line_with_the_name_of_a_default_replaces_it() {
+        let defaults = ["/v:1", "/sound", "+clipboard", "+auto-reconnect"].map(String::from).to_vec();
+        let merged = merge(defaults, &["/sound:rate:44100".to_string(), "-clipboard".to_string(), "/gfx:AVC444".to_string()]);
+        assert_eq!(merged, ["/v:1", "/sound:rate:44100", "-clipboard", "+auto-reconnect", "/gfx:AVC444"]);
+    }
+
+    #[test]
+    fn nothing_is_added_by_default() {
+        assert_eq!(apply("/v:1\n+clipboard\n", &Settings::default(), true).unwrap(), "/v:1\n+clipboard\n");
+        assert_eq!(apply("/v:1\n", &Settings::default(), false).unwrap(), "/v:1\n");
+    }
+
+    #[test]
+    fn the_screens_and_scale_are_for_the_desktop_only() {
+        let s = with(|s| {
+            s.display_scale = 140;
+            s.multi_monitor = "multi".into();
+        });
+        assert_eq!(apply("/v:1\n", &s, true).unwrap(), "/v:1\n/scale:140\n/multimon\n");
+        assert_eq!(apply("/v:1\n", &s, false).unwrap(), "/v:1\n");
+        let span = with(|s| s.multi_monitor = "span".into());
+        assert_eq!(apply("/v:1\n", &span, true).unwrap(), "/v:1\n/span\n");
+    }
+
+    #[test]
+    fn smart_cards_are_passed_through_for_desktop_and_apps() {
+        let s = with(|s| s.smartcard = true);
+        assert_eq!(apply("/v:1\n", &s, true).unwrap(), "/v:1\n/smartcard\n");
+        assert_eq!(apply("/v:1\n", &s, false).unwrap(), "/v:1\n/smartcard\n");
+    }
+
+    #[test]
+    fn the_users_lines_come_last_and_win() {
+        let s = with(|s| {
+            s.display_scale = 180;
+            s.freerdp_args = "/scale:140\n/sound:sys:alsa\n".into();
+        });
+        assert_eq!(apply("/v:1\n/sound\n", &s, true).unwrap(), "/v:1\n/sound:sys:alsa\n/scale:140\n");
+    }
+
+    #[test]
+    fn a_bad_line_stops_the_window_from_opening() {
+        let s = with(|s| s.freerdp_args = "/v:elsewhere".into());
+        assert!(apply("/v:1\n", &s, true).is_err());
+    }
+}

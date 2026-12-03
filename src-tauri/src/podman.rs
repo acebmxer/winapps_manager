@@ -46,6 +46,26 @@ impl Podman {
         })
     }
 
+    /// Runs `podman <args>` with `input` on its standard input.
+    pub(crate) fn run_with_input(&self, args: &[&str], input: &str) -> Result<Output, String> {
+        use std::io::Write;
+        let mut child =
+            Command::new(&self.program).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(
+                |e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        "Podman is not installed".to_string()
+                    } else {
+                        format!("Could not run podman: {e}")
+                    }
+                },
+            )?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // The program may end before reading everything; its output says why.
+            let _ = stdin.write_all(input.as_bytes());
+        }
+        child.wait_with_output().map_err(|e| format!("Could not run podman: {e}"))
+    }
+
     /// Whether the image is already in Podman's storage.
     pub fn image_exists(&self, image: &str) -> bool {
         self.run(&["image", "exists", image], None).is_ok_and(|o| o.status.success())
@@ -265,6 +285,11 @@ pub async fn machine_status() -> MachineStatus {
 /// Runs one container action off the window's thread and notes how it went in the log.
 async fn logged(app: AppHandle, verb: &'static str) -> Result<(), String> {
     let result = background(move || act(&Podman::new(), verb)).await;
+    // The kept USB devices go into a machine that has just started.
+    if result.is_ok() && matches!(verb, "start" | "restart") {
+        let app = app.clone();
+        std::thread::spawn(move || crate::usb::attach_saved(&app));
+    }
     match &result {
         Ok(()) => crate::applog::record(&app, &format!("Machine: {verb} done")),
         Err(e) => crate::applog::record(&app, &format!("Machine: {verb} failed: {e}")),

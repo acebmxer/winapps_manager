@@ -12,6 +12,26 @@ release is cut.
 
 ### Added
 
+- Devices page: share a folder on this computer with Windows (it shows up
+  there as `\\host.lan\Data`), turn smart card passthrough on, and, as an
+  experimental feature, hand USB devices to Windows. A device you give to
+  Windows is remembered and goes back to it each time the machine starts and
+  the device is plugged in, and it follows the device being unplugged and
+  plugged back in. A device this computer does not let you open yet says so,
+  and shows the one command that fixes it. USB devices need
+  "Experimental features" (Settings → Advanced) and make the machine again
+  once, so Windows restarts.
+- Settings → Machine: change the CPU cores and memory of the Windows machine
+  (it is made again and restarts; Windows itself is kept), and start the
+  machine when you sign in to your desktop (no window opens).
+- Settings → Display: display scaling (100, 140 or 180%) and multiple
+  monitors (one, several, or one window across all) for the whole Windows
+  desktop.
+- Settings → Remote Desktop (shown with "Show advanced settings"): your own
+  FreeRDP arguments, one per line, added to the ones the app sends or
+  replacing the one with the same name; and a switch for asking Windows
+  whether a Remote Desktop session is connected.
+- Settings → Appearance: "Disable animations".
 - Custom apps: "Add an app" on the Apps page opens any program in Windows by
   its path, with optional arguments and an icon (a picture from your computer,
   or the program's own icon read from Windows). Right-click a custom app to

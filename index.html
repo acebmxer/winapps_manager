@@ -111,10 +111,28 @@
       </section>
 
       <section class="page" id="devices" role="tabpanel" aria-labelledby="tab-devices" hidden>
-        <div class="empty">
+        <div id="devices-empty" class="empty">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13" /><path d="M9 6l3-3 3 3" /><path d="M7 10v3l5 3 5-3v-3" /><circle cx="12" cy="19" r="2" /></svg>
           <h1>No Windows machine yet</h1>
           <p>Once Windows is set up, you pass USB devices, a shared folder and smart cards to it from here.</p>
+        </div>
+        <div id="devices-view" class="wide" hidden>
+          <h1>Devices</h1>
+          <h2>Shared folder</h2>
+          <div id="devices-share" class="card rows"></div>
+          <h2>Smart card</h2>
+          <div class="card rows">
+            <div class="row">
+              <div class="label">
+                <label for="smartcard">Pass smart cards through</label>
+                <span>Lets Windows apps use a smart card reader on this computer. Used the next time an app or the desktop is opened</span>
+                <span id="smartcard-note" class="block"></span>
+              </div>
+              <input id="smartcard" type="checkbox" class="switch" role="switch" data-setting="smartcard" />
+            </div>
+          </div>
+          <h2>USB devices</h2>
+          <div id="devices-usb" class="card rows"></div>
         </div>
       </section>
 
@@ -124,8 +142,11 @@
             <input id="settings-search" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off" spellcheck="false" />
             <nav id="settings-cats" aria-label="Setting groups">
               <button type="button" class="cat" data-cat="appearance" aria-current="true">Appearance</button>
+              <button type="button" class="cat" data-cat="machine">Machine</button>
               <button type="button" class="cat" data-cat="display">Display</button>
+              <button type="button" class="cat adv" data-cat="remote">Remote Desktop</button>
               <button type="button" class="cat" data-cat="winapps">WinApps</button>
+              <button type="button" class="cat" data-cat="advanced">Advanced</button>
             </nav>
           </div>
           <div id="settings-groups" class="groups">
@@ -143,7 +164,18 @@
                     <option value="dark">Dark</option>
                   </select>
                 </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="reduce-motion">Disable animations</label>
+                    <span>Draws this app's pages without movement</span>
+                  </div>
+                  <input id="reduce-motion" type="checkbox" class="switch" role="switch" data-setting="reduce_motion" />
+                </div>
               </div>
+            </div>
+            <div class="group" data-cat="machine">
+              <h2>Machine</h2>
+              <div id="machine-settings" class="card rows"></div>
             </div>
             <div class="group" data-cat="display">
               <h2>Display</h2>
@@ -155,11 +187,71 @@
                   </div>
                   <select id="app-scale"></select>
                 </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="display-scale">Display scaling</label>
+                    <span>How large Windows draws its whole desktop, when you open it from the Machine page. Used the next time it is opened</span>
+                  </div>
+                  <select id="display-scale" data-setting="display_scale" data-type="number">
+                    <option value="100">100%</option>
+                    <option value="140">140%</option>
+                    <option value="180">180%</option>
+                  </select>
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="multi-monitor">Multiple monitors</label>
+                    <span>For the whole Windows desktop: use one screen, each of your screens as one, or one window across all of them</span>
+                  </div>
+                  <select id="multi-monitor" data-setting="multi_monitor">
+                    <option value="none">One monitor</option>
+                    <option value="multi">Several monitors</option>
+                    <option value="span">Span all monitors</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="group adv" data-cat="remote">
+              <h2>Remote Desktop</h2>
+              <div class="card rows">
+                <div class="row">
+                  <div class="label">
+                    <label for="freerdp-args">FreeRDP arguments</label>
+                    <span>One per line, added to the ones the app sends. A line with the name of one the app sends, such as /sound:rate:44100, replaces it. The connection itself (/v, /u, /p, /app) cannot be changed. Used the next time a window is opened</span>
+                    <textarea id="freerdp-args" data-setting="freerdp_args" rows="4" spellcheck="false" autocomplete="off" placeholder="/sound:rate:44100"></textarea>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="rdp-monitoring">Watch for Remote Desktop sessions</label>
+                    <span>Every few seconds the Machine page asks Windows whether someone is signed in through a window on this computer</span>
+                  </div>
+                  <input id="rdp-monitoring" type="checkbox" class="switch" role="switch" data-setting="rdp_monitoring" />
+                </div>
               </div>
             </div>
             <div class="group" data-cat="winapps">
               <h2>WinApps</h2>
               <div id="winapps-rows" class="card rows"></div>
+            </div>
+            <div class="group" data-cat="advanced">
+              <h2>Advanced</h2>
+              <div class="card rows">
+                <div class="row">
+                  <div class="label">
+                    <label for="advanced">Show advanced settings</label>
+                    <span>Shows the Remote Desktop settings, which most people never need</span>
+                  </div>
+                  <input id="advanced" type="checkbox" class="switch" role="switch" data-setting="advanced" />
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="experimental">Experimental features</label>
+                    <span>Turns on features that are new and less proven: passing USB devices to Windows (Devices page)</span>
+                  </div>
+                  <input id="experimental" type="checkbox" class="switch" role="switch" data-setting="experimental" />
+                </div>
+              </div>
             </div>
             <p id="settings-none" class="muted" hidden>No settings match your search.</p>
             <p id="settings-error" class="error" role="alert" hidden></p>

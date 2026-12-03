@@ -47,11 +47,15 @@ size.*
 > desktop's light or dark theme and accent colour. The Setup page checks your
 > computer and walks you through installing Windows in a Podman container;
 > the Machine page starts, stops and pauses it, shows how it is doing and
-> opens its desktop; Logs shows what happened; Settings shows your
-> `winapps.conf`; Apps lists the programs in Windows' Start menu and its
+> opens its desktop; Logs shows what happened; Devices shares a folder, passes
+> smart cards through and (as an experimental feature) hands USB devices to
+> Windows; Settings changes the CPU and memory, starts the machine when you
+> sign in, sets display scaling, monitors and your own FreeRDP options, and
+> shows your `winapps.conf`; Apps lists the programs in Windows' Start menu and its
 > Store apps, lets you add your own, and opens each in its own window (Settings
-> sets how large those windows are). Everything after them under "What it
-> will do" is not built yet. The install steps were
+> sets how large those windows are). Resetting the machine, updating the
+> program inside Windows and the packages for other distros are not built
+> yet. The install steps were
 > proven with a real Windows 11 download in a test container; the wizard in
 > the running app has not been tried yet.
 

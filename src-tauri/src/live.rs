@@ -15,7 +15,7 @@ use crate::podman::Podman;
 use crate::{applog, secret, winapps_conf};
 
 /// The machine whose settings are saved, or why there is none.
-fn saved(app: &AppHandle) -> Result<MachineConfig, String> {
+pub(crate) fn saved(app: &AppHandle) -> Result<MachineConfig, String> {
     machine::load(app)?.ok_or_else(|| "There is no Windows machine yet".to_string())
 }
 
@@ -102,36 +102,74 @@ pub async fn sync_clock(app: AppHandle) -> Result<bool, String> {
     result
 }
 
-/// What FreeRDP is given on its standard input (so the password is on no
-/// command line): one argument per line.
-fn desktop_arguments(cfg: &MachineConfig, password: &str) -> Result<String, String> {
+/// The first FreeRDP arguments of every window: where Windows is and who signs
+/// in. They go to FreeRDP on its standard input, so the password is on no
+/// command line.
+pub(crate) fn connection_arguments(cfg: &MachineConfig, password: &str) -> Result<Vec<String>, String> {
     if password.contains(['\n', '\r']) {
         return Err("The Windows password has a line break in it, which Remote Desktop cannot take".to_string());
     }
-    let lines = [
+    Ok(vec![
         format!("/v:127.0.0.1:{}", cfg.rdp_port),
         format!("/u:{}", cfg.username),
         format!("/p:{password}"),
         // Trust the machine's certificate the first time and remember it.
         "/cert:tofu".to_string(),
-        "/dynamic-resolution".to_string(),
-        "+clipboard".to_string(),
-        "/sound".to_string(),
-        "+auto-reconnect".to_string(),
-        "/title:Windows (WinApps-Manager)".to_string(),
-    ];
+    ])
+}
+
+/// What FreeRDP is given for the whole desktop: one argument per line.
+fn desktop_arguments(cfg: &MachineConfig, password: &str) -> Result<String, String> {
+    let mut lines = connection_arguments(cfg, password)?;
+    lines.extend(["/dynamic-resolution", "+clipboard", "/sound", "+auto-reconnect", "/title:Windows (WinApps-Manager)"].map(String::from));
     Ok(lines.join("\n") + "\n")
 }
 
 /// Starts FreeRDP with `stdin_text` as its arguments, and returns at once.
 /// `on_exit` is told how it ended.
 fn spawn_freerdp(launcher: &Launcher, stdin_text: &str, on_exit: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
+    spawn_freerdp_status(launcher, stdin_text, move |end, why| {
+        let why = if why.is_empty() { String::new() } else { format!(" ({why})") };
+        on_exit(match end {
+            Ok(s) if s.success() => "Remote Desktop window closed".to_string(),
+            Ok(s) => format!("Remote Desktop ended with {s}{why}"),
+            Err(e) => format!("Remote Desktop ended: {e}"),
+        })
+    })
+}
+
+/// How many of FreeRDP's last complaints are kept to say why it ended.
+const KEPT_COMPLAINTS: usize = 3;
+
+/// What FreeRDP's error output says went wrong: the last few lines that are
+/// complaints about this connection, without its log prefix. FreeRDP also
+/// prints errors that mean nothing here (no Kerberos realm, no FUSE device),
+/// and a banner of `@` signs around the certificate warnings.
+fn complaints(output: &str) -> String {
+    const NOISE: [&str; 7] = ["Kerberos", "kerberos", "TODO", "fuse", "rdpsnd", "x509_utils_from_pem", "[WARN]"];
+    let lines: Vec<&str> = output
+        .lines()
+        .filter(|l| l.contains("[ERROR]") && !NOISE.iter().any(|n| l.contains(n)))
+        .filter_map(|l| l.rsplit_once("]: ").map(|(_, message)| message.trim()))
+        .filter(|m| m.chars().any(|c| c.is_alphanumeric()))
+        .collect();
+    let start = lines.len().saturating_sub(KEPT_COMPLAINTS);
+    lines[start..].iter().map(|l| l.chars().take(200).collect::<String>()).collect::<Vec<_>>().join("; ")
+}
+
+/// Like `spawn_freerdp`, but `on_exit` gets the exit status itself and what
+/// FreeRDP complained about (empty when it said nothing that matters).
+pub(crate) fn spawn_freerdp_status(
+    launcher: &Launcher,
+    stdin_text: &str,
+    on_exit: impl FnOnce(std::io::Result<std::process::ExitStatus>, String) + Send + 'static,
+) -> Result<(), String> {
     let mut child = Command::new(&launcher.program)
         .args(&launcher.args)
         .arg("/args-from:stdin")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Could not start FreeRDP ({}): {e}", launcher.program))?;
     child
@@ -140,19 +178,22 @@ fn spawn_freerdp(launcher: &Launcher, stdin_text: &str, on_exit: impl FnOnce(Str
         .ok_or("No input for FreeRDP")?
         .write_all(stdin_text.as_bytes())
         .map_err(|e| format!("Could not give FreeRDP its arguments: {e}"))?;
+    let stderr = child.stderr.take();
     std::thread::spawn(move || {
-        let end = match child.wait() {
-            Ok(s) if s.success() => "Remote Desktop window closed".to_string(),
-            Ok(s) => format!("Remote Desktop ended with {s}"),
-            Err(e) => format!("Remote Desktop ended: {e}"),
-        };
-        on_exit(end);
+        // Read to the end whatever it says, so FreeRDP never waits on a full pipe.
+        let mut output = String::new();
+        if let Some(mut stderr) = stderr {
+            let mut raw = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut stderr, &mut raw);
+            output = String::from_utf8_lossy(&raw).into_owned();
+        }
+        on_exit(child.wait(), complaints(&output));
     });
     Ok(())
 }
 
 /// The Windows password for signing in: from the keyring, or winapps.conf.
-fn password_for(cfg: &MachineConfig) -> Result<String, String> {
+pub(crate) fn password_for(cfg: &MachineConfig) -> Result<String, String> {
     if cfg.keyring {
         secret::lookup(&cfg.username)
     } else {
@@ -227,5 +268,37 @@ mod tests {
     fn a_missing_freerdp_is_reported() {
         let launcher = Launcher { program: "/nonexistent/xfreerdp".into(), args: vec![] };
         assert!(spawn_freerdp(&launcher, "", |_| {}).unwrap_err().contains("Could not start FreeRDP"));
+    }
+
+    #[test]
+    fn the_complaints_are_the_last_lines_that_matter() {
+        let output = "[11:45:59:515] [14:0000000f] [ERROR][com.winpr.sspi.Kerberos] - [kerberos_AcquireCredentialsHandleA]: krb5_parse_name (no realm)\n\
+            [11:45:59:515] [14:0000000f] [ERROR][com.freerdp.crypto] - [tls_print_certificate_name_mismatch_error]: @@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n\
+            [11:45:59:515] [14:0000000f] [ERROR][com.freerdp.crypto] - [tls_print_new_certificate_warn]: The host key for 127.0.0.1:48400 has changed\n\
+            [11:45:59:515] [14:0000000f] [ERROR][com.freerdp.crypto] - [tls_print_new_certificate_warn]: Host key verification failed.\n\
+            [11:45:59:541] [14:0000000f] [ERROR][com.freerdp.channels.rdpsnd.client] - [rdpsnd_load_device_plugin]: pulse entry returns error 12\n\
+            [11:45:59:541] [14:0000000f] [WARN][com.freerdp.client.x11] - [xf_Pointer_get_window]: Invalid appWindow\n\
+            fuse: device not found, try 'modprobe fuse' first\n";
+        assert_eq!(complaints(output), "The host key for 127.0.0.1:48400 has changed; Host key verification failed.");
+        assert_eq!(complaints(""), "");
+        assert_eq!(complaints("[x] [y] [ERROR][a] - [b]: one\n[x] [y] [ERROR][a] - [b]: two\n[x] [y] [ERROR][a] - [b]: three\n[x] [y] [ERROR][a] - [b]: four\n"), "two; three; four");
+    }
+
+    #[test]
+    fn what_freerdp_complained_about_comes_with_how_it_ended() {
+        let dir = std::env::temp_dir().join(format!("wam-rdp-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("fake-freerdp");
+        crate::test_support::write_script(
+            &program,
+            "cat > /dev/null\necho '[1] [2] [ERROR][c] - [f]: Host key verification failed.' >&2\nexit 1\n",
+        );
+        let launcher = Launcher { program: program.display().to_string(), args: vec![] };
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_freerdp(&launcher, "/v:x\n", move |end| tx.send(end).unwrap()).unwrap();
+        let end = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(end.contains("exit status: 1") && end.ends_with("(Host key verification failed.)"), "{end}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

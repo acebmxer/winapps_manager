@@ -2,6 +2,7 @@ import "./style.css";
 import { invoke } from "@tauri-apps/api/core";
 import { applyTheme, cachedTheme, type Theme } from "./theme";
 import { refreshMachine, startMachinePage } from "./machine";
+import { openApps, startAppsPage } from "./apps";
 import { openLogs, startLogsPage } from "./logs";
 import { openSetup } from "./setup";
 import { renderWinapps } from "./winapps";
@@ -14,6 +15,7 @@ const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.tabs [rol
 
 // Pages that read the computer fresh each time they are opened.
 const onShow: Record<string, () => void> = {
+  "tab-apps": () => void openApps(),
   "tab-machine": () => void refreshMachine(),
   "tab-setup": () => void openSetup(),
   "tab-settings": () => void renderWinapps(),
@@ -119,4 +121,5 @@ async function start() {
 
 startMachinePage();
 startLogsPage();
+startAppsPage();
 void start();

@@ -34,11 +34,38 @@
 
     <main>
       <section class="page" id="apps" role="tabpanel" aria-labelledby="tab-apps">
-        <div class="empty">
+        <div id="apps-empty" class="empty">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>
-          <h1>No Windows apps yet</h1>
-          <p>Once Windows is set up, its apps are listed here and open in their own windows.</p>
+          <h1 id="apps-empty-title">No Windows apps yet</h1>
+          <p id="apps-empty-text">Once Windows is set up, its apps are listed here and open in their own windows.</p>
+          <button id="apps-empty-action" type="button" class="btn primary" hidden></button>
         </div>
+        <div id="apps-view" hidden>
+          <div class="searchrow">
+            <input id="apps-search" class="search" type="search" placeholder="Search your Windows apps…" aria-label="Search your Windows apps" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="apps-content" />
+            <button id="apps-mode" type="button" class="btn">List</button>
+            <button id="apps-refresh" type="button" class="btn">Refresh</button>
+          </div>
+          <div class="chips-row">
+            <div id="apps-chips" class="chips" role="group" aria-label="Show apps from"></div>
+            <span class="spacer"></span>
+            <label class="sortbox">Sort
+              <select id="apps-sort" aria-label="Sort the apps">
+                <option value="usage">Most used</option>
+                <option value="name">Name</option>
+              </select>
+            </label>
+          </div>
+          <div id="apps-problem" class="problem-bar" role="alert" hidden>
+            <span id="apps-problem-text" class="grow"></span>
+            <button id="apps-problem-action" type="button" class="btn" hidden></button>
+            <button id="apps-problem-close" type="button" class="btn quiet" aria-label="Dismiss">✕</button>
+          </div>
+          <p id="apps-note" class="muted note" role="status"></p>
+          <div id="apps-content"></div>
+          <p class="hint">Enter opens the highlighted app · right-click for more · ★ pins an app to Favourites</p>
+        </div>
+        <div id="apps-menu" class="menu" role="menu" hidden></div>
       </section>
 
       <section class="page" id="machine" role="tabpanel" aria-labelledby="tab-machine" hidden>

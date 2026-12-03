@@ -50,7 +50,8 @@ func main() {
 		Handler:           NewServer(token, version, newSystem()).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		// Listing the apps takes a few seconds on a machine with many.
+		WriteTimeout: 120 * time.Second,
 	}
 	log.Printf("guest service %s listening on %s", version, *listen)
 	log.Fatal(srv.ListenAndServe())

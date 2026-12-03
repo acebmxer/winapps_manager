@@ -98,6 +98,32 @@ export interface Live {
   rdp_connected: boolean | null;
 }
 
+export interface App {
+  id: string;
+  name: string;
+  path: string;
+  args: string;
+  workdir: string;
+  /** Where it comes from: "windows" (the Start menu), later "store" and "custom". */
+  source: string;
+  /** A `data:image/png;base64,...` address, or null when Windows gave no icon. */
+  icon: string | null;
+}
+
+export interface Usage {
+  count: number;
+  /** Seconds since 1970. */
+  last: number;
+}
+
+export interface AppsView {
+  apps: App[];
+  /** When the list was read from Windows (seconds since 1970); 0 when never. */
+  fetched_at: number;
+  favourites: string[];
+  usage: Record<string, Usage>;
+}
+
 export type MachineAction = "start" | "stop" | "restart" | "pause" | "unpause";
 
 export const api = {
@@ -118,6 +144,10 @@ export const api = {
   machineInfo: () => invoke<MachineInfo>("machine_info"),
   machineLive: () => invoke<Live>("machine_live"),
   syncClock: () => invoke<boolean>("sync_clock"),
+  appsLoad: () => invoke<AppsView>("apps_load"),
+  appsRefresh: () => invoke<AppsView>("apps_refresh"),
+  appLaunch: (id: string) => invoke<void>("app_launch", { id }),
+  appSetFavourite: (id: string, favourite: boolean) => invoke<void>("app_set_favourite", { id, favourite }),
   containerLog: (lines: number) => invoke<string>("container_log", { lines }),
   appLog: () => invoke<string>("get_app_log"),
   winappsConf: () => invoke<WinappsConf>("get_winapps_conf"),

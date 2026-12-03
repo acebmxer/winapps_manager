@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -15,6 +19,9 @@ type fakeSystem struct {
 	rdp     bool
 	err     error
 	synced  *[]int64
+	// found is what a scan of the Start menu returns; scans counts the scans.
+	found []RawApp
+	scans *int
 }
 
 func (f fakeSystem) Metrics() (Metrics, error)   { return f.metrics, f.err }
@@ -27,6 +34,13 @@ func (f fakeSystem) SyncClock(unix int64) error {
 		*f.synced = append(*f.synced, unix)
 	}
 	return f.err
+}
+
+func (f fakeSystem) ScanApps() ([]RawApp, error) {
+	if f.scans != nil {
+		*f.scans++
+	}
+	return f.found, f.err
 }
 
 const token = "0123456789abcdef0123456789abcdef"
@@ -44,13 +58,14 @@ func get(t *testing.T, s *Server, path, auth string) *httptest.ResponseRecorder 
 
 func TestEveryRouteNeedsTheToken(t *testing.T) {
 	s := NewServer(token, "1.2.3", fakeSystem{})
-	for _, path := range []string{"/health", "/version", "/metrics", "/rdp/status", "/windows"} {
+	for _, path := range []string{"/health", "/version", "/metrics", "/rdp/status", "/windows", "/apps", "/icon?id=x"} {
 		for _, auth := range []string{"", "Bearer ", "Bearer wrong", token, "Basic " + token, "Bearer " + token + "x"} {
 			if rec := get(t, s, path, auth); rec.Code != http.StatusUnauthorized {
 				t.Errorf("%s with %q: got %d, want 401", path, auth, rec.Code)
 			}
 		}
-		if rec := get(t, s, path, "Bearer "+token); rec.Code != http.StatusOK {
+		// An icon that does not exist is a 404, but still answered.
+		if rec := get(t, s, path, "Bearer "+token); rec.Code != http.StatusOK && !strings.HasPrefix(path, "/icon") {
 			t.Errorf("%s with the token: got %d, want 200", path, rec.Code)
 		}
 	}
@@ -224,6 +239,123 @@ func TestIsRDPStation(t *testing.T) {
 	for name, want := range map[string]bool{"RDP-Tcp#12": true, "rdp-tcp#0": true, "RDP-Tcp": false, "Console": false, "Services": false, "": false} {
 		if got := isRDPStation(name); got != want {
 			t.Errorf("%q: got %v, want %v", name, got, want)
+		}
+	}
+}
+
+var png = []byte("\x89PNG\r\n\x1a\nfake")
+
+func sampleScan() []RawApp {
+	return []RawApp{
+		{Name: "Notepad", Path: `C:\Windows\notepad.exe`, Icon: png},
+		{Name: "Calculator", Path: `C:\Windows\System32\calc.exe`},
+		{Name: "Uninstall Tool", Path: `C:\Tool\remove.exe`},
+		{Name: "Tool", Path: `C:\Tool\unins000.exe`},
+		{Name: "notepad", Path: `D:\Other\notepad.exe`},
+		{Name: "  ", Path: `C:\x.exe`},
+		{Name: "No target", Path: ""},
+	}
+}
+
+func TestAppsAreCleanedSortedAndGiveAnID(t *testing.T) {
+	s := NewServer(token, "1", fakeSystem{found: sampleScan()})
+	rec := get(t, s, "/apps", "Bearer "+token)
+	var got struct{ Apps []App }
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("%d %v %s", rec.Code, err, rec.Body.String())
+	}
+	var names []string
+	for _, a := range got.Apps {
+		names = append(names, a.Name)
+		if len(a.ID) != 16 || a.Source != "windows" {
+			t.Errorf("%+v", a)
+		}
+	}
+	// Uninstallers, nameless and target-less shortcuts are gone; the two
+	// Notepads are one app (the first, by path).
+	if strings.Join(names, ",") != "Calculator,Notepad" {
+		t.Errorf("got %v", names)
+	}
+	if got.Apps[1].Path != `C:\Windows\notepad.exe` {
+		t.Errorf("the wrong Notepad was kept: %+v", got.Apps[1])
+	}
+	if strings.Contains(rec.Body.String(), "icon") || strings.Contains(rec.Body.String(), "PNG") {
+		t.Errorf("the list carries icons: %s", rec.Body.String())
+	}
+}
+
+func TestAppIDsStayTheSameWhenAProgramMoves(t *testing.T) {
+	a := appID("Discord")
+	if a != appID("discord") || a == appID("Discord 2") || len(a) != 16 {
+		t.Errorf("unexpected ids %s %s", a, appID("Discord 2"))
+	}
+}
+
+func TestAnswersCarryTheirLength(t *testing.T) {
+	// Without a length Go sends big answers in chunks, which the host does not read.
+	s := NewServer(token, "1", fakeSystem{found: sampleScan()})
+	list := get(t, s, "/apps", "Bearer "+token)
+	if list.Header().Get("Content-Length") != strconv.Itoa(list.Body.Len()) {
+		t.Errorf("list length %q for %d bytes", list.Header().Get("Content-Length"), list.Body.Len())
+	}
+	id := appID("Notepad")
+	icon := get(t, s, "/icon?id="+id, "Bearer "+token)
+	if icon.Code != http.StatusOK || icon.Header().Get("Content-Type") != "image/png" || !bytes.Equal(icon.Body.Bytes(), png) || icon.Header().Get("Content-Length") != strconv.Itoa(len(png)) {
+		t.Errorf("icon: %d %q %q", icon.Code, icon.Header().Get("Content-Type"), icon.Body.String())
+	}
+}
+
+func TestIconsOfUnknownAppsAndAppsWithoutOneAre404(t *testing.T) {
+	s := NewServer(token, "1", fakeSystem{found: sampleScan()})
+	get(t, s, "/apps", "Bearer "+token)
+	for _, id := range []string{"", "nothing", appID("Calculator")} {
+		if rec := get(t, s, "/icon?id="+id, "Bearer "+token); rec.Code != http.StatusNotFound {
+			t.Errorf("id %q: %d", id, rec.Code)
+		}
+	}
+}
+
+func TestTheStartMenuIsScannedOnceUntilRefreshIsAsked(t *testing.T) {
+	scans := 0
+	s := NewServer(token, "1", fakeSystem{found: sampleScan(), scans: &scans})
+	get(t, s, "/apps", "Bearer "+token)
+	get(t, s, "/apps", "Bearer "+token)
+	get(t, s, "/apps?refresh=0", "Bearer "+token)
+	if scans != 1 {
+		t.Errorf("scanned %d times, want 1", scans)
+	}
+	get(t, s, "/apps?refresh=1", "Bearer "+token)
+	if scans != 2 {
+		t.Errorf("scanned %d times, want 2", scans)
+	}
+}
+
+func TestAFailedScanIsAnErrorAndKeepsTheOldList(t *testing.T) {
+	fake := fakeSystem{found: sampleScan()}
+	s := NewServer(token, "1", fake)
+	get(t, s, "/apps", "Bearer "+token)
+	s.system = fakeSystem{err: errors.New("powershell is gone")}
+	rec := get(t, s, "/apps?refresh=1", "Bearer "+token)
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "powershell is gone") {
+		t.Errorf("%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := get(t, s, "/apps", "Bearer "+token); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Notepad") {
+		t.Errorf("the old list is gone: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestParseScanReadsBase64JSONWithIconsAndNonASCIINames(t *testing.T) {
+	json := `[{"name":"Größe ändern","path":"C:\\a.exe","args":"-x","workdir":"C:\\","icon":"` + base64.StdEncoding.EncodeToString(png) + `"}]`
+	got, err := parseScan([]byte(base64.StdEncoding.EncodeToString([]byte(json)) + "\r\n"))
+	if err != nil || len(got) != 1 || got[0].Name != "Größe ändern" || !bytes.Equal(got[0].Icon, png) || got[0].Args != "-x" {
+		t.Errorf("%+v %v", got, err)
+	}
+	if got, err := parseScan([]byte(base64.StdEncoding.EncodeToString([]byte("[]")))); err != nil || len(got) != 0 {
+		t.Errorf("an empty list: %v %v", got, err)
+	}
+	for _, bad := range []string{"", "!!!", base64.StdEncoding.EncodeToString([]byte("not json"))} {
+		if _, err := parseScan([]byte(bad)); err == nil {
+			t.Errorf("%q should be refused", bad)
 		}
 	}
 }

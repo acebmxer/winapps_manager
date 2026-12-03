@@ -1,6 +1,7 @@
 # WinApps-Manager: prepares this Windows machine so apps open in their own
 # windows on the Linux desktop. Runs once, at the end of Windows setup.
 #   - lets Remote Desktop run any program, not only a fixed list
+#   - stops Windows signing in by itself at its own screen (see below)
 #   - installs the guest service (tells the app how the machine is doing)
 #   - gives the guest service the token that only the app knows
 #   - syncs the clock
@@ -54,4 +55,15 @@ Start-ScheduledTask -TaskName $task
 Step 'Clock'
 w32tm /resync /force | Out-Null
 
+# The installer makes Windows sign this account in at its own screen every time
+# it starts. With someone signed in there, opening a program in its own window
+# makes Windows ask "Another user is signed in. Do you want to sign in anyway?",
+# which nothing can answer, so the program never opens. Without the automatic
+# sign-in the screen waits at the sign-in page, and every program opens in the
+# one Remote Desktop session they share.
+Step 'Sign-in at the console'
+Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name 'AutoAdminLogon' -Value '0'
+
 Step 'Done'
+# Last: sign out of the screen the installer signed in, which ends this script.
+shutdown.exe /l

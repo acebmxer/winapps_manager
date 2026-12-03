@@ -4,7 +4,9 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 // Metrics is what /metrics returns: how busy the Windows machine is.
@@ -32,6 +34,8 @@ type System interface {
 	WindowsInfo() (WindowsInfo, error)
 	// SyncClock sets Windows' clock to the given moment (seconds since 1970, UTC).
 	SyncClock(unix int64) error
+	// ScanApps lists the programs in the Start menu, with their icons.
+	ScanApps() ([]RawApp, error)
 }
 
 // Server answers the app on the host. Every route needs the token.
@@ -39,6 +43,13 @@ type Server struct {
 	token   string
 	version string
 	system  System
+
+	// The last scan of the Start menu. Scanning takes seconds, so it is done
+	// when the host asks for a fresh one, and the answer is kept.
+	appsMu  sync.Mutex
+	scanned bool
+	apps    []App
+	icons   map[string][]byte
 }
 
 func NewServer(token, version string, system System) *Server {
@@ -54,6 +65,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /rdp/status", s.rdpStatus)
 	mux.HandleFunc("GET /windows", s.windows)
 	mux.HandleFunc("POST /time/sync", s.timeSync)
+	mux.HandleFunc("GET /apps", s.appsRoute)
+	mux.HandleFunc("GET /icon", s.icon)
 	return s.authenticated(mux)
 }
 
@@ -71,10 +84,21 @@ func (s *Server) authenticated(next http.Handler) http.Handler {
 	})
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
+// writeBody sends a whole answer with its length stated up front, so the host
+// never has to read a chunked body.
+func writeBody(w http.ResponseWriter, status int, contentType string, body []byte) {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(body)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		body, status = []byte(`{"error":"could not encode the answer"}`), http.StatusInternalServerError
+	}
+	writeBody(w, status, "application/json", append(body, '\n'))
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
@@ -133,4 +157,41 @@ func (s *Server) timeSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"synced": true})
+}
+
+// scan reads the Start menu again and keeps the result.
+func (s *Server) scan() error {
+	found, err := s.system.ScanApps()
+	if err != nil {
+		return err
+	}
+	s.apps, s.icons = cleanApps(found)
+	s.scanned = true
+	return nil
+}
+
+// appsRoute lists the apps. The first call (and any call with ?refresh=1)
+// scans the Start menu; the others answer from the last scan.
+func (s *Server) appsRoute(w http.ResponseWriter, r *http.Request) {
+	s.appsMu.Lock()
+	defer s.appsMu.Unlock()
+	if !s.scanned || r.URL.Query().Get("refresh") == "1" {
+		if err := s.scan(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": s.apps})
+}
+
+// icon sends the picture (PNG) of the app named by ?id=, from the last scan.
+func (s *Server) icon(w http.ResponseWriter, r *http.Request) {
+	s.appsMu.Lock()
+	png := s.icons[r.URL.Query().Get("id")]
+	s.appsMu.Unlock()
+	if len(png) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no icon for that app"})
+		return
+	}
+	writeBody(w, http.StatusOK, "image/png", png)
 }

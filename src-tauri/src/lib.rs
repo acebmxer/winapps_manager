@@ -1,5 +1,6 @@
 mod accent;
 mod applog;
+mod apps;
 mod checks;
 mod guest;
 mod install;
@@ -70,6 +71,10 @@ pub fn run() {
             live::container_log,
             live::sync_clock,
             live::open_desktop,
+            apps::apps_load,
+            apps::apps_refresh,
+            apps::app_launch,
+            apps::app_set_favourite,
             podman::machine_start,
             podman::machine_stop,
             podman::machine_restart,

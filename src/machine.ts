@@ -54,6 +54,17 @@ function hasMachine(s: MachineStatus): boolean {
   return ["created", "running", "paused", "stopped", "busy"].includes(s.state) || (s.state === "failed" && s.exit_code !== null);
 }
 
+/** How the machine stands now, for the other pages. */
+export const machineState = (): MachineState => status.state;
+
+/** Whether a Windows machine exists (running or not). */
+export const machineExists = (): boolean => hasMachine(status);
+
+/** Starts the machine, as the power button does. */
+export function startMachine() {
+  if (powerAction(status) === "start") void run("start");
+}
+
 /** The one action the power button does in this state, or null when it does nothing. */
 function powerAction(s: MachineStatus): MachineAction | null {
   if (working) return null;

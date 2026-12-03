@@ -30,56 +30,94 @@ pub struct WindowsInfo {
 
 /// `GET path` on the guest service; returns the status code and the body.
 pub fn get(port: u16, token: &str, path: &str) -> Result<(u16, String), String> {
-    request("GET", port, token, path)
+    let (status, body) = request("GET", port, token, path, "", TIMEOUT)?;
+    Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
 /// `GET path` and read the answer as JSON. A 404 (a guest service from before
 /// that route existed) is `Ok(None)`.
 pub fn json<T: serde::de::DeserializeOwned>(port: u16, token: &str, path: &str) -> Result<Option<T>, String> {
-    match get(port, token, path)? {
-        (200, body) => {
-            serde_json::from_str(&body).map(Some).map_err(|e| format!("The guest service sent something unexpected for {path}: {e}"))
-        }
+    json_within(port, token, path, TIMEOUT)
+}
+
+/// Like `json`, for an answer that takes a while to make (the list of apps).
+pub fn json_within<T: serde::de::DeserializeOwned>(port: u16, token: &str, path: &str, timeout: Duration) -> Result<Option<T>, String> {
+    let (status, body) = request("GET", port, token, path, "", timeout)?;
+    let text = String::from_utf8_lossy(&body);
+    match status {
+        200 => serde_json::from_str(&text).map(Some).map_err(|e| format!("The guest service sent something unexpected for {path}: {e}")),
+        404 => Ok(None),
+        401 => Err("The guest service does not accept this machine's token".to_string()),
+        code => Err(format!("The guest service answered {code} for {path}: {}", text.trim())),
+    }
+}
+
+/// `GET path` for something that is not text (a picture). `Ok(None)` when the
+/// guest service has none (404).
+pub fn bytes(port: u16, token: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+    match request("GET", port, token, path, "", TIMEOUT)? {
+        (200, body) => Ok(Some(body)),
         (404, _) => Ok(None),
         (401, _) => Err("The guest service does not accept this machine's token".to_string()),
-        (code, body) => Err(format!("The guest service answered {code} for {path}: {}", body.trim())),
+        (code, body) => Err(format!("The guest service answered {code} for {path}: {}", String::from_utf8_lossy(&body).trim())),
     }
 }
 
 /// `POST path` with a JSON body; true when the guest service accepted it.
 pub fn post(port: u16, token: &str, path: &str, body: &str) -> Result<bool, String> {
-    match request_with_body("POST", port, token, path, body)? {
-        (200, _) => Ok(true),
-        (404 | 405, _) => Ok(false),
-        (401, _) => Err("The guest service does not accept this machine's token".to_string()),
-        (code, body) => Err(format!("The guest service answered {code} for {path}: {}", body.trim())),
+    let (status, reply) = request("POST", port, token, path, body, TIMEOUT)?;
+    match status {
+        200 => Ok(true),
+        404 | 405 => Ok(false),
+        401 => Err("The guest service does not accept this machine's token".to_string()),
+        code => Err(format!("The guest service answered {code} for {path}: {}", String::from_utf8_lossy(&reply).trim())),
     }
 }
 
-fn request(method: &str, port: u16, token: &str, path: &str) -> Result<(u16, String), String> {
-    request_with_body(method, port, token, path, "")
-}
-
-fn request_with_body(method: &str, port: u16, token: &str, path: &str, body: &str) -> Result<(u16, String), String> {
+fn request(method: &str, port: u16, token: &str, path: &str, body: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|e| format!("The guest service is not reachable: {e}"))?;
-    stream.set_read_timeout(Some(TIMEOUT)).and_then(|_| stream.set_write_timeout(Some(TIMEOUT))).map_err(|e| e.to_string())?;
-    let head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccept: application/json\r\n\r\n{body}", body.len());
+    stream.set_read_timeout(Some(timeout)).and_then(|_| stream.set_write_timeout(Some(TIMEOUT))).map_err(|e| e.to_string())?;
+    let head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccept: */*\r\n\r\n{body}", body.len());
     stream.write_all(head.as_bytes()).map_err(|e| format!("The guest service did not take the request: {e}"))?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).map_err(|e| format!("The guest service did not answer: {e}"))?;
-    parse_response(&String::from_utf8_lossy(&raw))
+    parse_response(&raw)
 }
 
-fn parse_response(text: &str) -> Result<(u16, String), String> {
-    let (head, body) = text.split_once("\r\n\r\n").ok_or("The guest service sent something that is not HTTP")?;
+/// Splits an HTTP answer into its status and its body (undoing chunked
+/// transfer, which a server uses for an answer of unknown length).
+fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("The guest service sent something that is not HTTP")?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let body = &raw[split + 4..];
     let status = head
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or("The guest service sent no status")?;
-    Ok((status, body.to_string()))
+    let chunked = head.lines().skip(1).any(|l| l.to_ascii_lowercase().replace(' ', "").starts_with("transfer-encoding:chunked"));
+    Ok((status, if chunked { dechunk(body)? } else { body.to_vec() }))
+}
+
+fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
+    const BAD: &str = "The guest service sent a damaged answer";
+    let mut out = Vec::new();
+    loop {
+        let line_end = rest.windows(2).position(|w| w == b"\r\n").ok_or(BAD)?;
+        let size_text = String::from_utf8_lossy(&rest[..line_end]);
+        let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16).map_err(|_| BAD)?;
+        rest = &rest[line_end + 2..];
+        if size == 0 {
+            return Ok(out);
+        }
+        if rest.len() < size + 2 {
+            return Err(BAD.to_string());
+        }
+        out.extend_from_slice(&rest[..size]);
+        rest = &rest[size + 2..];
+    }
 }
 
 /// Whether the guest service is up and accepts the token.
@@ -165,8 +203,35 @@ mod tests {
 
     #[test]
     fn odd_answers_are_errors() {
-        assert!(parse_response("garbage").is_err());
-        assert!(parse_response("HTTP/1.1 abc\r\n\r\n").is_err());
-        assert_eq!(parse_response("HTTP/1.1 404 Not Found\r\n\r\nno").unwrap(), (404, "no".to_string()));
+        assert!(parse_response(b"garbage").is_err());
+        assert!(parse_response(b"HTTP/1.1 abc\r\n\r\n").is_err());
+        assert_eq!(parse_response(b"HTTP/1.1 404 Not Found\r\n\r\nno").unwrap(), (404, b"no".to_vec()));
+    }
+
+    #[test]
+    fn chunked_answers_are_put_back_together() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n7;ext=1\r\n, world\r\n0\r\n\r\n";
+        assert_eq!(parse_response(raw).unwrap(), (200, b"hello, world".to_vec()));
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\nzz\r\n").is_err());
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nshort\r\n").is_err());
+    }
+
+    #[test]
+    fn pictures_come_back_as_they_are() {
+        let png: &'static [u8] = b"\x89PNG\r\n\x1a\n\0\xff\xfe binary \r\n\r\n tail";
+        let mut reply = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n".to_vec();
+        reply.extend_from_slice(png);
+        let reply: &'static [u8] = Box::leak(reply.into_boxed_slice());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = conn.read(&mut buf).unwrap();
+            conn.write_all(reply).unwrap();
+        });
+        assert_eq!(bytes(port, "t", "/icon?id=x").unwrap(), Some(png.to_vec()));
+        let (port, _s) = serve_once("HTTP/1.1 404 Not Found\r\n\r\n{}");
+        assert_eq!(bytes(port, "t", "/icon?id=x").unwrap(), None);
     }
 }

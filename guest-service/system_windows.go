@@ -3,8 +3,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"syscall"
@@ -219,4 +224,41 @@ func (s *windowsSystem) SyncClock(unix int64) error {
 		return errors.New(string(out))
 	}
 	return nil
+}
+
+// scanTimeout is how long the Start menu scan may take. A machine with a few
+// hundred shortcuts needs about ten seconds.
+const scanTimeout = 100 * time.Second
+
+// ScanApps runs scan_apps.ps1 and reads its answer: JSON, as UTF-8 text,
+// as base64 (so no code page can garble a name).
+func (s *windowsSystem) ScanApps() ([]RawApp, error) {
+	dir := filepath.Join(os.Getenv("ProgramData"), "WinApps-Manager")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	script, err := os.CreateTemp(dir, "scan-*.ps1")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(script.Name())
+	// A byte order mark makes PowerShell 5 read the file as UTF-8.
+	if _, err := script.WriteString("\ufeff" + scanAppsScript); err != nil {
+		script.Close()
+		return nil, err
+	}
+	if err := script.Close(); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), scanTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.Name())
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("listing the apps failed: %v %s", err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return parseScan(stdout.Bytes())
 }

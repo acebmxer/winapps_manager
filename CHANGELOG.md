@@ -12,6 +12,22 @@ release is cut.
 
 ### Added
 
+- Apps page: the programs in Windows' Start menu, with their icons, each
+  opening in its own window on your desktop. Search as you type (Enter opens
+  the highlighted app, the arrow keys move between apps), pin favourites with
+  the star or the right-click menu, see the apps you opened last, and sort by
+  how often you open them or by name; the page shows the apps as a grid or a
+  list. The list is read from Windows when the machine first runs and with
+  Refresh, and is kept, so it shows while Windows is off. Opening an app
+  while Windows is not running says so and offers to start it. Apps from the
+  Store are not listed yet.
+- Windows is set up so apps can open: it no longer signs in by itself at its
+  own screen. With that on, opening an app made Windows ask "Another user is
+  signed in. Do you want to sign in anyway?", which nothing could answer, and
+  the app never opened. The Machine page's browser view now shows the sign-in
+  page (use the Windows password), and every app opens in the one Remote
+  Desktop session they share. Opening a second app moves the first app's
+  windows over to the new Remote Desktop window, so they flicker for a moment.
 - Machine page: while Windows runs it shows which Windows it is, whether the
   WinApps service in it answers, whether someone is signed in over Remote
   Desktop, and the processor, memory and disk use now and as charts for the

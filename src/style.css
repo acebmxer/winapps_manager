@@ -384,3 +384,49 @@ select {
 .log.tall { max-height: none; height: calc(100vh - 260px); min-height: 220px; }
 #log-note { margin: 10px 0 8px; }
 .row .label .block { display: block; margin-top: 2px; }
+
+/* Apps: search, filters, and a tile for each program. */
+.searchrow { display: flex; align-items: center; gap: 10px; }
+.search {
+  flex: 1;
+  height: 42px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--panel);
+  font-size: 15px;
+}
+.search:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+.chips-row { display: flex; align-items: center; gap: 10px; margin-top: 14px; min-height: 28px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.pill { padding: 3px 13px; border: 1px solid var(--line); border-radius: 20px; background: var(--panel); color: var(--text2); font-size: 13px; cursor: pointer; }
+.pill:hover { background: var(--hover); }
+.pill[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.sortbox { display: flex; align-items: center; gap: 8px; color: var(--text2); font-size: 12.5px; }
+.sortbox select { min-width: 0; padding: 3px 8px; font-size: 12.5px; }
+.problem-bar { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 9px 14px; border: 1px solid var(--bad); border-radius: var(--r); background: var(--panel); color: var(--bad); }
+.problem-bar .btn { color: var(--text); }
+.btn.quiet { padding: 4px 9px; border-color: transparent; background: none; }
+.note { margin: 10px 0 0; font-size: 12.5px; min-height: 18px; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.tiles.list { grid-template-columns: 1fr; gap: 6px; }
+.tile { position: relative; display: flex; align-items: center; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); }
+.tile.hl { border-color: var(--accent); background: var(--accent-soft); }
+.tile .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 12px 36px 12px 12px; border: 0; border-radius: var(--r); background: none; text-align: left; cursor: pointer; }
+.tile .text { min-width: 0; display: flex; flex-direction: column; }
+/* A name may take two lines: several Windows programs differ only at the end. */
+.tile .n { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-weight: 600; line-height: 1.25; }
+.tile .s { color: var(--text3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ic { width: 38px; height: 38px; flex: none; border-radius: 9px; object-fit: contain; }
+.ic.letters { display: grid; place-items: center; color: #fff; font-size: 15px; font-weight: 700; }
+.star { position: absolute; top: 50%; right: 6px; width: 28px; height: 28px; margin-top: -14px; border: 0; border-radius: 50%; background: none; color: var(--text3); font-size: 16px; line-height: 1; cursor: pointer; opacity: 0; }
+.tile:hover .star, .tile:focus-within .star, .tile.hl .star, .star[aria-pressed="true"] { opacity: 1; }
+.star[aria-pressed="true"] { color: #d9a400; }
+.star:hover { background: var(--hover); }
+.apps-section + .apps-section { margin-top: 4px; }
+.hint { margin: 26px 0 0; color: var(--text3); font-size: 12px; text-align: right; }
+
+.menu { position: fixed; z-index: 20; min-width: 210px; padding: 4px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); box-shadow: 0 8px 24px rgb(0 0 0 / 28%); }
+.menu button { display: block; width: 100%; padding: 7px 12px; border: 0; border-radius: 4px; background: none; text-align: left; cursor: pointer; }
+.menu button:hover, .menu button:focus-visible { background: var(--hover); outline: none; }

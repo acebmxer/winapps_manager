@@ -25,3 +25,7 @@ func (otherSystem) WindowsInfo() (WindowsInfo, error) {
 func (otherSystem) SyncClock(int64) error {
 	return errors.New("the clock can only be synced on Windows")
 }
+
+func (otherSystem) ScanApps() ([]RawApp, error) {
+	return nil, errors.New("apps can only be listed on Windows")
+}

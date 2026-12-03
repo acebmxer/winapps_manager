@@ -71,6 +71,33 @@ export interface InstallStatus {
   browser_url: string | null;
 }
 
+export interface Metrics {
+  cpu_percent: number;
+  cpu_mhz: number;
+  ram_used_mb: number;
+  ram_total_mb: number;
+  disk_used_gb: number;
+  disk_total_gb: number;
+}
+
+export interface WindowsInfo {
+  product: string;
+  version: string;
+  build: string;
+}
+
+export interface MachineInfo {
+  runtime: string | null;
+  guest_version: string | null;
+  windows: WindowsInfo | null;
+}
+
+export interface Live {
+  guest_online: boolean;
+  metrics: Metrics | null;
+  rdp_connected: boolean | null;
+}
+
 export type MachineAction = "start" | "stop" | "restart" | "pause" | "unpause";
 
 export const api = {
@@ -87,6 +114,12 @@ export const api = {
   installCancel: () => invoke<void>("install_cancel"),
   installReset: () => invoke<void>("install_reset"),
   openBrowserView: () => invoke<void>("open_browser_view"),
+  openDesktop: () => invoke<void>("open_desktop"),
+  machineInfo: () => invoke<MachineInfo>("machine_info"),
+  machineLive: () => invoke<Live>("machine_live"),
+  syncClock: () => invoke<boolean>("sync_clock"),
+  containerLog: (lines: number) => invoke<string>("container_log", { lines }),
+  appLog: () => invoke<string>("get_app_log"),
   winappsConf: () => invoke<WinappsConf>("get_winapps_conf"),
   previewWinappsSync: () => invoke<Change[]>("preview_winapps_sync"),
   syncWinappsConf: () => invoke<Change[]>("sync_winapps_conf"),

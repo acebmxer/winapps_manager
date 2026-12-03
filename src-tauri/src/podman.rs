@@ -51,6 +51,12 @@ impl Podman {
         self.run(&["image", "exists", image], None).is_ok_and(|o| o.status.success())
     }
 
+    /// Podman's own version, e.g. "6.2.1".
+    pub fn version(&self) -> Option<String> {
+        let out = self.run_ok(&["version", "--format", "{{.Client.Version}}"], None).ok()?;
+        Some(out.trim().to_string()).filter(|v| !v.is_empty())
+    }
+
     /// `podman pull`, passing each line of its progress to `on_line`.
     pub fn pull(&self, image: &str, on_line: &mut dyn FnMut(&str)) -> Result<(), String> {
         use std::io::{BufRead, BufReader};
@@ -256,30 +262,40 @@ pub async fn machine_status() -> MachineStatus {
         .unwrap_or_else(|e| MachineStatus { detail: e.to_string(), ..MachineStatus::new("failed") })
 }
 
+/// Runs one container action off the window's thread and notes how it went in the log.
+async fn logged(app: AppHandle, verb: &'static str) -> Result<(), String> {
+    let result = background(move || act(&Podman::new(), verb)).await;
+    match &result {
+        Ok(()) => crate::applog::record(&app, &format!("Machine: {verb} done")),
+        Err(e) => crate::applog::record(&app, &format!("Machine: {verb} failed: {e}")),
+    }
+    result
+}
+
 #[tauri::command]
-pub async fn machine_start() -> Result<(), String> {
-    background(|| act(&Podman::new(), "start")).await
+pub async fn machine_start(app: AppHandle) -> Result<(), String> {
+    logged(app, "start").await
 }
 
 /// Stops Windows cleanly; this can take up to two minutes.
 #[tauri::command]
-pub async fn machine_stop() -> Result<(), String> {
-    background(|| act(&Podman::new(), "stop")).await
+pub async fn machine_stop(app: AppHandle) -> Result<(), String> {
+    logged(app, "stop").await
 }
 
 #[tauri::command]
-pub async fn machine_restart() -> Result<(), String> {
-    background(|| act(&Podman::new(), "restart")).await
+pub async fn machine_restart(app: AppHandle) -> Result<(), String> {
+    logged(app, "restart").await
 }
 
 #[tauri::command]
-pub async fn machine_pause() -> Result<(), String> {
-    background(|| act(&Podman::new(), "pause")).await
+pub async fn machine_pause(app: AppHandle) -> Result<(), String> {
+    logged(app, "pause").await
 }
 
 #[tauri::command]
-pub async fn machine_unpause() -> Result<(), String> {
-    background(|| act(&Podman::new(), "unpause")).await
+pub async fn machine_unpause(app: AppHandle) -> Result<(), String> {
+    logged(app, "unpause").await
 }
 
 /// Removes the container, the saved settings and the password in the keyring.

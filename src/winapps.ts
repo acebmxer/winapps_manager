@@ -32,7 +32,7 @@ async function syncRows(conf: WinappsConf): Promise<HTMLElement[]> {
     changes = await api.previewWinappsSync();
   } catch (e) {
     button.disabled = true;
-    r.querySelector(".label")!.append(el("span", "", errorText(e)));
+    r.querySelector(".label")!.append(el("span", "block", errorText(e)));
   }
   if (changes && changes.length === 0) {
     button.disabled = true;

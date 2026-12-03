@@ -17,11 +17,21 @@ type Metrics struct {
 	DiskTotalGB float64 `json:"disk_total_gb"`
 }
 
+// WindowsInfo is what /windows returns: which Windows this is.
+type WindowsInfo struct {
+	Product string `json:"product"`
+	Version string `json:"version"`
+	Build   string `json:"build"`
+}
+
 // System is what the server needs from Windows. Tests use a fake.
 type System interface {
 	Metrics() (Metrics, error)
 	// RDPConnected reports whether a Remote Desktop session is active.
 	RDPConnected() (bool, error)
+	WindowsInfo() (WindowsInfo, error)
+	// SyncClock sets Windows' clock to the given moment (seconds since 1970, UTC).
+	SyncClock(unix int64) error
 }
 
 // Server answers the app on the host. Every route needs the token.
@@ -42,6 +52,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /version", s.versionRoute)
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /rdp/status", s.rdpStatus)
+	mux.HandleFunc("GET /windows", s.windows)
+	mux.HandleFunc("POST /time/sync", s.timeSync)
 	return s.authenticated(mux)
 }
 
@@ -89,4 +101,36 @@ func (s *Server) rdpStatus(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"connected": connected})
+}
+
+func (s *Server) windows(w http.ResponseWriter, _ *http.Request) {
+	info, err := s.system.WindowsInfo()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+// Moments outside these are not a real clock reading from the host.
+const (
+	earliestUnix = 1577836800 // 2020-01-01
+	latestUnix   = 4102444800 // 2100-01-01
+)
+
+// timeSync sets the clock to the moment the host sends: {"unix": 1767225600}.
+// The host's own clock is the source, so it works without any time server.
+func (s *Server) timeSync(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Unix int64 `json:"unix"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil || body.Unix < earliestUnix || body.Unix > latestUnix {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": `send {"unix": <seconds since 1970>} with a current date`})
+		return
+	}
+	if err := s.system.SyncClock(body.Unix); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"synced": true})
 }

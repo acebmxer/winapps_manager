@@ -360,6 +360,10 @@ pub fn install_start(app: AppHandle, config: MachineConfig, password: String, is
     std::thread::spawn(move || {
         let world = Real { app, podman: Podman::new() };
         let result = run(&world, &plan);
+        match &result {
+            Ok(()) => crate::applog::record(&world.app, "Install finished: Windows is ready"),
+            Err(e) => crate::applog::record(&world.app, &format!("Install stopped: {e}")),
+        }
         if let Err(e) = &result {
             if cancelled() {
                 // Cancelled: take away the container this install made.

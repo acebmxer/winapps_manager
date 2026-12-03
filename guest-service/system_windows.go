@@ -4,6 +4,8 @@ package main
 
 import (
 	"errors"
+	"os/exec"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -170,4 +172,51 @@ func utf16At(p *uint16) []uint16 {
 		}
 		out = append(out, c)
 	}
+}
+
+// regString reads a text value under HKEY_LOCAL_MACHINE ("" when it is missing).
+func regString(path, name string) string {
+	key, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return ""
+	}
+	var h syscall.Handle
+	if syscall.RegOpenKeyEx(syscall.HKEY_LOCAL_MACHINE, key, 0, syscall.KEY_READ, &h) != nil {
+		return ""
+	}
+	defer syscall.RegCloseKey(h)
+	value, _ := syscall.UTF16PtrFromString(name)
+	var kind, size uint32
+	if syscall.RegQueryValueEx(h, value, nil, &kind, nil, &size) != nil || size == 0 {
+		return ""
+	}
+	buf := make([]uint16, size/2+1)
+	if syscall.RegQueryValueEx(h, value, nil, &kind, (*byte)(unsafe.Pointer(&buf[0])), &size) != nil {
+		return ""
+	}
+	return syscall.UTF16ToString(buf)
+}
+
+func (s *windowsSystem) WindowsInfo() (WindowsInfo, error) {
+	const path = `SOFTWARE\Microsoft\Windows NT\CurrentVersion`
+	build := regString(path, "CurrentBuild")
+	version := regString(path, "DisplayVersion")
+	if version == "" {
+		version = regString(path, "ReleaseId")
+	}
+	n, _ := strconv.Atoi(build)
+	return WindowsInfo{Product: productName(regString(path, "ProductName"), n), Version: version, Build: build}, nil
+}
+
+// SyncClock sets the clock with PowerShell's Set-Date, which also turns on the
+// privilege that changing the time needs. The number is formatted here from an
+// integer, so nothing the caller sent reaches the command line as text.
+func (s *windowsSystem) SyncClock(unix int64) error {
+	script := "Set-Date -Date ([DateTimeOffset]::FromUnixTimeSeconds(" + strconv.FormatInt(unix, 10) + ")).LocalDateTime | Out-Null"
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return errors.New(string(out))
+	}
+	return nil
 }

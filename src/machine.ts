@@ -1,8 +1,10 @@
 // The Windows machine: the state chip and power button in the top bar, and the
 // Machine page. The state comes from Podman every few seconds.
 import { api, errorText, type MachineAction, type MachineConfig, type MachineState, type MachineStatus } from "./api";
+import { lineChart } from "./chart";
 import { editionName, loadOptions } from "./options";
-import { row } from "./ui";
+import { getEvents, getHistory, getInfo, getLive, HISTORY_SLOTS, noteState, startLive, syncClock } from "./live";
+import { el, row } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -134,6 +136,86 @@ function renderDetails() {
   for (const [name, value] of rows) box.append(row(name, undefined, value));
 }
 
+const fmt = {
+  percent: (v: number) => `${Math.round(v)}%`,
+  gb: (mb: number) => `${(mb / 1024).toFixed(1)} GB`,
+};
+
+function renderNow() {
+  const box = $("machine-now");
+  box.replaceChildren();
+  const live = getLive();
+  const info = getInfo();
+  const running = status.state === "running";
+  const windows = info?.windows ? `${info.windows.product} ${info.windows.version}, build ${info.windows.build}` : config ? editionName(config.edition) : "Unknown";
+  box.append(row("Windows", undefined, windows));
+  box.append(row("Container runtime", undefined, info?.runtime ? `Podman ${info.runtime}` : "Podman"));
+  if (!running) {
+    box.append(row("WinApps service", "Reports how the machine is doing", status.state === "paused" ? "Paused" : "Not running"));
+    return;
+  }
+  if (live === null) {
+    box.append(row("WinApps service", "Reports how the machine is doing", "Checking…"));
+    return;
+  }
+  const service = row("WinApps service", live.guest_online ? (info?.guest_version ? `Version ${info.guest_version}` : "Reports how the machine is doing") : "Windows may still be starting. If this stays offline, watch the machine in the browser to see what Windows shows.", live.guest_online ? "Online" : "Offline");
+  box.append(service);
+  if (live.rdp_connected !== null) box.append(row("Remote Desktop session", "Someone signed in to Windows through a window on this computer", live.rdp_connected ? "Connected" : "None"));
+  const m = live.metrics;
+  if (m) {
+    box.append(row("Processor", undefined, `${fmt.percent(m.cpu_percent)} of ${config?.cpu_cores ?? "?"} cores${m.cpu_mhz > 0 ? `, ${(m.cpu_mhz / 1000).toFixed(2)} GHz` : ""}`));
+    box.append(row("Memory", undefined, `${fmt.gb(m.ram_used_mb)} of ${fmt.gb(m.ram_total_mb)}`));
+    box.append(row("Disk", undefined, `${m.disk_used_gb.toFixed(1)} GB of ${m.disk_total_gb.toFixed(1)} GB`));
+  }
+}
+
+function renderCharts() {
+  const box = $("machine-charts");
+  box.replaceChildren();
+  const history = getHistory();
+  const m = getLive()?.metrics;
+  const specs: [string, string, number[], string][] = [
+    ["Processor", m ? fmt.percent(m.cpu_percent) : "", history.map((s) => s.cpu), "Processor use"],
+    ["Memory", m ? `${fmt.gb(m.ram_used_mb)} of ${fmt.gb(m.ram_total_mb)}` : "", history.map((s) => s.ram), "Memory use"],
+    ["Disk", m ? `${m.disk_used_gb.toFixed(1)} of ${m.disk_total_gb.toFixed(1)} GB` : "", history.map((s) => s.disk), "Disk use"],
+  ];
+  for (const [title, value, values, what] of specs) {
+    const card = el("div", "card chartcard");
+    const head = el("div", "chart-head");
+    head.append(el("span", "title", title), el("span", "value", value));
+    const latest = values.length > 0 ? `${Math.round(values[values.length - 1])}%` : "no data yet";
+    card.append(head, lineChart(values, 100, HISTORY_SLOTS, `${what}, now ${latest}, over the last ten minutes`));
+    box.append(card);
+  }
+  if (history.length === 0) box.append(el("p", "muted", status.state === "running" ? "Waiting for the WinApps service to report." : "Charts fill in while the machine runs."));
+}
+
+function renderEvents() {
+  const box = $("machine-events");
+  box.replaceChildren();
+  const events = getEvents();
+  if (events.length === 0) {
+    box.append(el("p", "muted pad", "Nothing yet. Starting, pausing and stopping Windows, and sessions connecting, are listed here."));
+    return;
+  }
+  const list = el("ul", "timeline");
+  for (const e of events) {
+    const li = el("li");
+    li.append(el("time", "", e.time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })), el("span", "", e.text));
+    list.append(li);
+  }
+  box.append(list);
+}
+
+function renderReadout() {
+  const m = status.state === "running" ? getLive()?.metrics : null;
+  const box = $("readout");
+  box.hidden = !m;
+  if (!m) return;
+  $("readout-cpu").textContent = fmt.percent(m.cpu_percent);
+  $("readout-ram").textContent = `${(m.ram_used_mb / 1024).toFixed(1)} / ${(m.ram_total_mb / 1024).toFixed(0)} GB`;
+}
+
 function renderPage() {
   const show = hasMachine(status);
   $("machine-empty").hidden = show;
@@ -163,15 +245,22 @@ function renderPage() {
   pause.textContent = s === "paused" ? "Resume" : "Pause";
   pause.dataset.action = s === "paused" ? "unpause" : "pause";
 
+  const viewers = $("machine-view").querySelector<HTMLElement>(".viewers")!;
+  viewers.hidden = !(idle && s === "running");
+
   const error = $("machine-error");
   error.textContent = actionError;
   error.hidden = actionError === "";
+  renderNow();
+  renderCharts();
+  renderEvents();
   renderDetails();
 }
 
 function render() {
   renderBar();
   renderPage();
+  renderReadout();
 }
 
 export async function refreshMachine() {
@@ -183,6 +272,7 @@ export async function refreshMachine() {
   } catch (e) {
     status = { state: "failed", exit_code: null, detail: errorText(e) };
   }
+  noteState(status.state);
   render();
 }
 
@@ -199,6 +289,19 @@ async function run(action: MachineAction) {
     working = null;
   }
   await refreshMachine();
+  // A machine that was paused kept the old time.
+  if (action === "unpause" && actionError === "") void syncClock("the machine was resumed");
+}
+
+/** Runs a button that starts a viewer, showing what went wrong in the page. */
+async function viewer(open: () => Promise<void>) {
+  actionError = "";
+  try {
+    await open();
+  } catch (e) {
+    actionError = errorText(e);
+  }
+  render();
 }
 
 export function startMachinePage() {
@@ -211,7 +314,11 @@ export function startMachinePage() {
   $("machine-restart").addEventListener("click", () => void run("restart"));
   $("machine-pause").addEventListener("click", (e) => void run((e.currentTarget as HTMLElement).dataset.action as MachineAction));
 
+  $("machine-desktop").addEventListener("click", () => void viewer(api.openDesktop));
+  $("machine-browser").addEventListener("click", () => void viewer(api.openBrowserView));
+
   render();
+  startLive(() => status.state, render);
   void loadOptions().then(render);
   void refreshMachine();
   setInterval(() => {

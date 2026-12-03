@@ -17,3 +17,11 @@ func (otherSystem) Metrics() (Metrics, error) {
 func (otherSystem) RDPConnected() (bool, error) {
 	return false, errors.New("remote desktop status is only available on Windows")
 }
+
+func (otherSystem) WindowsInfo() (WindowsInfo, error) {
+	return WindowsInfo{}, errors.New("Windows information is only available on Windows")
+}
+
+func (otherSystem) SyncClock(int64) error {
+	return errors.New("the clock can only be synced on Windows")
+}

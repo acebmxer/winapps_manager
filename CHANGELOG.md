@@ -12,6 +12,18 @@ release is cut.
 
 ### Added
 
+- Machine page: while Windows runs it shows which Windows it is, whether the
+  WinApps service in it answers, whether someone is signed in over Remote
+  Desktop, and the processor, memory and disk use now and as charts for the
+  last ten minutes, with a list of what happened (started, paused, service
+  answered, session connected). The top bar shows the processor and memory
+  use too. Two buttons open the whole Windows desktop in a Remote Desktop
+  window and the machine's screen in your browser.
+- The Windows clock is set to this computer's time after you resume a paused
+  machine and when the computer wakes from sleep, so Windows no longer keeps
+  the old time.
+- Logs page: this app's own log and the Windows machine's container log, each
+  with Refresh and Copy.
 - Setup wizard: Check this computer, Where to install, Windows (Windows 11 or
   10 in Pro, Enterprise or LTSC, 38 languages, or your own ISO file), Account,
   Resources (cores, memory, disk), Folder sharing, and Install, with a summary

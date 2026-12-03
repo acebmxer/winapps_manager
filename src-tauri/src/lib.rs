@@ -1,7 +1,9 @@
 mod accent;
+mod applog;
 mod checks;
 mod guest;
 mod install;
+mod live;
 mod machine;
 mod oem;
 mod podman;
@@ -62,6 +64,12 @@ pub fn run() {
             install::install_reset,
             install::open_browser_view,
             install::check_install_dir,
+            applog::get_app_log,
+            live::machine_info,
+            live::machine_live,
+            live::container_log,
+            live::sync_clock,
+            live::open_desktop,
             podman::machine_start,
             podman::machine_stop,
             podman::machine_restart,

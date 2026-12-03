@@ -266,6 +266,15 @@ pub fn sync(cfg: &MachineConfig, program: &std::path::Path) -> Result<Vec<Change
     sync_file(&path, cfg, program)
 }
 
+/// The `RDP_PASS` in winapps.conf, for a machine whose password is not in the keyring.
+pub fn password() -> Result<String, String> {
+    let path = conf_path().ok_or("Cannot find your home folder")?;
+    read_conf(&path)?
+        .and_then(|t| get(&t, PASSWORD_KEY))
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| "No Windows password is saved in winapps.conf".to_string())
+}
+
 /// Writes the Windows password into winapps.conf as `RDP_PASS` (for a computer
 /// without a keyring). The file stays readable by its owner only.
 pub fn set_password(password: &str) -> Result<(), String> {

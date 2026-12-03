@@ -239,6 +239,31 @@ fn check_freerdp(found: &[FreerdpFound], flatpak: bool) -> Check {
     }
 }
 
+/// How to start FreeRDP: the program, and arguments that go before FreeRDP's own.
+#[derive(Debug, PartialEq)]
+pub struct Launcher {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// The FreeRDP to use: the first real FreeRDP 3 with sound, else the Flatpak one.
+fn choose_freerdp(found: &[FreerdpFound], flatpak: bool) -> Option<Launcher> {
+    if let Some(f) = found.iter().find(|f| f.version.0 >= 3 && f.sound) {
+        return Some(Launcher { program: f.program.clone(), args: Vec::new() });
+    }
+    flatpak.then(|| Launcher {
+        program: "flatpak".to_string(),
+        args: ["run", "--command=xfreerdp", FREERDP_FLATPAK].map(String::from).to_vec(),
+    })
+}
+
+/// Finds the FreeRDP to run on this computer.
+pub fn find_freerdp() -> Result<Launcher, String> {
+    let found: Vec<FreerdpFound> = FREERDP.iter().filter_map(|p| probe_freerdp(p)).collect();
+    let flatpak = output_of("flatpak", &["info", FREERDP_FLATPAK]).is_some();
+    choose_freerdp(&found, flatpak).ok_or_else(|| "FreeRDP 3 with sound was not found. The Setup page says how to install it.".to_string())
+}
+
 // ---- Podman -------------------------------------------------------------------
 
 fn check_podman(version_output: Option<String>, info: Option<Result<String, String>>) -> Check {
@@ -417,6 +442,16 @@ mod tests {
         assert!(check_freerdp(&[found("xfreerdp", 2, false)], false).detail.contains("too old"));
         assert_eq!(check_freerdp(&[], false).detail, "FreeRDP was not found");
         assert_eq!(check_freerdp(&[], true).status, Status::Ok);
+    }
+
+    #[test]
+    fn the_best_freerdp_is_chosen() {
+        let both = [found("xfreerdp", 2, false), found("sdl-freerdp3", 3, true)];
+        assert_eq!(choose_freerdp(&both, false), Some(Launcher { program: "sdl-freerdp3".into(), args: vec![] }));
+        let flat = choose_freerdp(&[found("xfreerdp", 3, false)], true).unwrap();
+        assert_eq!((flat.program.as_str(), flat.args.last().map(String::as_str)), ("flatpak", Some("com.freerdp.FreeRDP")));
+        assert_eq!(choose_freerdp(&[found("xfreerdp", 3, false)], false), None);
+        assert_eq!(choose_freerdp(&[], false), None);
     }
 
     #[test]

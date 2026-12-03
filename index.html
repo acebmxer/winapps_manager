@@ -61,7 +61,17 @@
               <button id="machine-pause" type="button" class="btn">Pause</button>
             </div>
           </div>
+          <div class="actions viewers">
+            <button id="machine-desktop" type="button" class="btn">Open the Windows desktop</button>
+            <button id="machine-browser" type="button" class="btn">Watch in the browser</button>
+          </div>
           <p id="machine-error" class="error" role="alert" hidden></p>
+          <h2>Now</h2>
+          <div id="machine-now" class="card rows"></div>
+          <h2>The last few minutes</h2>
+          <div id="machine-charts" class="charts"></div>
+          <h2>What happened</h2>
+          <div id="machine-events" class="card events"></div>
           <h2>Details</h2>
           <div id="machine-details" class="card rows"></div>
         </div>
@@ -116,10 +126,19 @@
       </section>
 
       <section class="page" id="logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
-        <div class="empty">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z" /><path d="M9 11h7M9 15h7M9 19h4" /></svg>
-          <h1>No logs yet</h1>
-          <p>The app's log and the Windows machine's log are shown here, ready to copy.</p>
+        <div class="wide">
+          <h1>Logs</h1>
+          <div class="bar">
+            <div class="seg" role="group" aria-label="Which log">
+              <button id="log-app" type="button" class="btn" aria-pressed="true">This app</button>
+              <button id="log-machine" type="button" class="btn" aria-pressed="false">Windows machine</button>
+            </div>
+            <span class="grow"></span>
+            <button id="log-refresh" type="button" class="btn">Refresh</button>
+            <button id="log-copy" type="button" class="btn">Copy</button>
+          </div>
+          <p id="log-note" class="muted"></p>
+          <pre id="log-text" class="log tall" tabindex="0" aria-label="Log text"></pre>
         </div>
       </section>
     </main>

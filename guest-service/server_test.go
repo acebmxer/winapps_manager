@@ -14,10 +14,20 @@ type fakeSystem struct {
 	metrics Metrics
 	rdp     bool
 	err     error
+	synced  *[]int64
 }
 
 func (f fakeSystem) Metrics() (Metrics, error)   { return f.metrics, f.err }
 func (f fakeSystem) RDPConnected() (bool, error) { return f.rdp, f.err }
+func (f fakeSystem) WindowsInfo() (WindowsInfo, error) {
+	return WindowsInfo{Product: "Windows 11 Pro", Version: "24H2", Build: "26100"}, f.err
+}
+func (f fakeSystem) SyncClock(unix int64) error {
+	if f.synced != nil {
+		*f.synced = append(*f.synced, unix)
+	}
+	return f.err
+}
 
 const token = "0123456789abcdef0123456789abcdef"
 
@@ -34,7 +44,7 @@ func get(t *testing.T, s *Server, path, auth string) *httptest.ResponseRecorder 
 
 func TestEveryRouteNeedsTheToken(t *testing.T) {
 	s := NewServer(token, "1.2.3", fakeSystem{})
-	for _, path := range []string{"/health", "/version", "/metrics", "/rdp/status"} {
+	for _, path := range []string{"/health", "/version", "/metrics", "/rdp/status", "/windows"} {
 		for _, auth := range []string{"", "Bearer ", "Bearer wrong", token, "Basic " + token, "Bearer " + token + "x"} {
 			if rec := get(t, s, path, auth); rec.Code != http.StatusUnauthorized {
 				t.Errorf("%s with %q: got %d, want 401", path, auth, rec.Code)
@@ -94,6 +104,81 @@ func TestSystemErrorsAre500(t *testing.T) {
 		rec := get(t, s, path, "Bearer "+token)
 		if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "boom") {
 			t.Errorf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestWindowsInfo(t *testing.T) {
+	s := NewServer(token, "1", fakeSystem{})
+	body := get(t, s, "/windows", "Bearer "+token).Body.String()
+	for _, want := range []string{`"product":"Windows 11 Pro"`, `"version":"24H2"`, `"build":"26100"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("windows missing %s in %s", want, body)
+		}
+	}
+}
+
+func post(t *testing.T, s *Server, path, auth, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+const nowJSON = `{"unix": 1796267972}`
+
+func TestClockSyncNeedsTheTokenAndPOST(t *testing.T) {
+	var set []int64
+	s := NewServer(token, "1", fakeSystem{synced: &set})
+	if rec := post(t, s, "/time/sync", "", nowJSON); rec.Code != http.StatusUnauthorized || len(set) != 0 {
+		t.Errorf("without the token: %d, set %v", rec.Code, set)
+	}
+	if rec := get(t, s, "/time/sync", "Bearer "+token); rec.Code != http.StatusMethodNotAllowed || len(set) != 0 {
+		t.Errorf("GET: %d, set %v", rec.Code, set)
+	}
+	if rec := post(t, s, "/time/sync", "Bearer "+token, nowJSON); rec.Code != http.StatusOK || len(set) != 1 || set[0] != 1796267972 || !strings.Contains(rec.Body.String(), `"synced":true`) {
+		t.Errorf("POST: %d %s, set %v", rec.Code, rec.Body.String(), set)
+	}
+}
+
+func TestClockSyncRefusesAnythingButARealDate(t *testing.T) {
+	var set []int64
+	s := NewServer(token, "1", fakeSystem{synced: &set})
+	for _, body := range []string{"", "nonsense", `{}`, `{"unix": 0}`, `{"unix": 12}`, `{"unix": 9999999999}`, `{"unix": "1796267972"}`, `{"unix": -5}`} {
+		if rec := post(t, s, "/time/sync", "Bearer "+token, body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%q: got %d, want 400", body, rec.Code)
+		}
+	}
+	if len(set) != 0 {
+		t.Errorf("the clock was set to %v", set)
+	}
+}
+
+func TestClockSyncFailureIs500(t *testing.T) {
+	s := NewServer(token, "1", fakeSystem{err: errors.New("no privilege")})
+	if rec := post(t, s, "/time/sync", "Bearer "+token, nowJSON); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "no privilege") {
+		t.Errorf("%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestProductNameFixesWindows11(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		build int
+		want  string
+	}{
+		{"Windows 10 Pro", 26100, "Windows 11 Pro"},
+		{"Windows 10 Enterprise LTSC", 22631, "Windows 11 Enterprise LTSC"},
+		{"Windows 10 Pro", 19045, "Windows 10 Pro"},
+		{"Windows 11 Pro", 26100, "Windows 11 Pro"},
+		{"", 0, ""},
+	} {
+		if got := productName(c.name, c.build); got != c.want {
+			t.Errorf("%q build %d: got %q, want %q", c.name, c.build, got, c.want)
 		}
 	}
 }

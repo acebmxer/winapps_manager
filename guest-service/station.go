@@ -8,3 +8,12 @@ import "strings"
 func isRDPStation(name string) bool {
 	return strings.HasPrefix(strings.ToLower(name), "rdp-tcp#")
 }
+
+// productName fixes the name Windows 11 still carries in the registry: it
+// reports "Windows 10 ..." there, and tells the two apart only by build number.
+func productName(name string, build int) string {
+	if build >= 22000 {
+		return strings.Replace(name, "Windows 10", "Windows 11", 1)
+	}
+	return name
+}

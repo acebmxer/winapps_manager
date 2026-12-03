@@ -94,6 +94,14 @@ Each release has three files, plus `SHA256SUMS` and its minisign signature
 | `winapps-manager-<version>-1.x86_64.rpm` | Fedora, openSUSE |
 | `winapps-manager_<version>_amd64.AppImage` | Any distro, including Arch |
 
+To check a download, put it next to `SHA256SUMS`, `SHA256SUMS.minisig` and
+this repo's [`src-tauri/minisign.pub`](src-tauri/minisign.pub), then:
+
+```
+minisign -Vm SHA256SUMS -p minisign.pub
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
 The `.deb` and `.rpm` pull in WebKitGTK and GTK through the package manager.
 The AppImage carries WebKitGTK itself but, like any AppImage, uses the
 desktop's own GTK, fonts and graphics libraries. There is no Flatpak: its

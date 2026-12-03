@@ -50,8 +50,42 @@ jobs:
         run: pwsh -NoProfile -File guest-service/store_apps.tests.ps1
       - run: npm run build:guest
       - run: npm run build
+      - run: npm test
       - run: shellcheck scripts/*.sh
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo build --manifest-path src-tauri/Cargo.toml --locked
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+  # The packages people install, built and installed in clean distros on every
+  # push, not only when a release is cut. Same steps as the release.
+  packages:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: ./.github/actions/build-packages
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: packages
+          path: release/
+          retention-days: 3
+          if-no-files-found: error
+
+  smoke:
+    needs: packages
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [ubuntu, fedora, opensuse, arch]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages
+          path: release
+
+      - run: scripts/smoke_test.sh "${{ matrix.distro }}" release

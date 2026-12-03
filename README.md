@@ -120,6 +120,8 @@ npm install
 npm run tauri dev
 ```
 
+`npm test` runs the window's tests (Vitest, in a simulated page).
+
 The app icons in `src-tauri/icons/` are made from `icon.svg` there with
 `rsvg-convert` (Fedora: `librsvg2-tools`, Debian/Ubuntu: `librsvg2-bin`):
 

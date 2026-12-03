@@ -25,11 +25,17 @@ The same checks CI runs:
 (cd guest-service && test -z "$(gofmt -l .)" && go vet ./... && GOOS=windows go vet ./... && go test ./...)
 npm run build:guest
 npm run build
+npm test
 shellcheck scripts/*.sh
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
+
+CI also builds the AppImage, `.deb` and `.rpm` on every push and installs
+each in clean Ubuntu, Fedora, openSUSE and Arch containers
+(`scripts/smoke_test.sh <distro> <folder with the packages>`), and runs
+GitHub's CodeQL code scan. Both run in CI; you do not need to run them.
 
 Every user-facing change gets an entry in `CHANGELOG.md` under
 `## [Unreleased]` (`### Added` / `### Changed` / `### Fixed`, newest first).

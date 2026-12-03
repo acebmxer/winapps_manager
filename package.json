@@ -7,12 +7,15 @@
     "dev": "vite",
     "build:guest": "bash scripts/build-guest.sh",
     "build": "tsc && vite build",
+    "test": "vitest run",
     "tauri": "node scripts/tauri.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",
+    "jsdom": "^31.0.1",
     "typescript": "^5.9.3",
-    "vite": "^8.4.1"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

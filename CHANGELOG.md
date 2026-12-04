@@ -10,6 +10,13 @@ release is cut.
 
 ## [Unreleased]
 
+### Fixed
+
+- Command Prompt, PowerShell and other console programs opened as an empty
+  window with no prompt that could not be moved or closed (Windows 11 sent
+  them to Windows Terminal). They now open in the classic console window.
+  Fixes #4.
+
 ### Added
 
 - Settings → Maintenance: remove the Windows machine. You type the machine's

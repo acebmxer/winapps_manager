@@ -389,6 +389,18 @@ fn helper_command(app: &App) -> String {
     format!("-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand {}", base64(&utf16))
 }
 
+const CONHOST: &str = r"C:\Windows\System32\conhost.exe";
+
+/// Whether Windows 11 would open this program in Windows Terminal, which a
+/// Remote Desktop app window cannot draw: the window shows as an empty frame
+/// with no prompt and cannot be moved or closed. These programs are started
+/// through `conhost.exe` instead, the classic console window. A path with a
+/// space is left alone: it would need quotes, which `/app:` cannot carry.
+fn opens_in_windows_terminal(path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
+    !path.contains(' ') && ["cmd.exe", "powershell.exe", "pwsh.exe", "wsl.exe"].contains(&name.as_str())
+}
+
 const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
 
 /// A name for the window, made of letters and digits: the window class names
@@ -417,7 +429,11 @@ fn app_arguments(cfg: &MachineConfig, password: &str, app: &App) -> Result<Strin
     } else {
         // A backslash at the end of a word would hide the comma after it from FreeRDP.
         let args = if app.args.ends_with('\\') { format!("{} ", app.args) } else { app.args.clone() };
-        (app.path.clone(), args)
+        if opens_in_windows_terminal(&app.path) {
+            (CONHOST.to_string(), format!("{} {args}", app.path).trim_end().to_string())
+        } else {
+            (app.path.clone(), args)
+        }
     };
     // The name comes first and is never quoted: when the first and the last
     // word are both quoted, FreeRDP takes the outer quotes as a wrapper around
@@ -1045,6 +1061,28 @@ mod tests {
         a.source = "custom".into();
         let text = app_arguments(&cfg(), "pw", &a).unwrap();
         assert!(lines(&text).contains(&r"/app:name:My Tool,program:C:\Tools\tool.exe,cmd:--fast"), "{text}");
+    }
+
+    #[test]
+    fn a_console_program_opens_through_conhost_not_windows_terminal() {
+        let text = app_arguments(&cfg(), "pw", &app("Command Prompt", r"C:\WINDOWS\system32\cmd.exe", "", "")).unwrap();
+        assert!(
+            lines(&text).contains(&r"/app:name:Command Prompt,program:C:\Windows\System32\conhost.exe,cmd:C:\WINDOWS\system32\cmd.exe"),
+            "{text}"
+        );
+        let with_args =
+            app_arguments(&cfg(), "pw", &app("PS", r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.exe", "-NoLogo", "")).unwrap();
+        assert!(
+            lines(&with_args).contains(
+                &r"/app:name:PS,program:C:\Windows\System32\conhost.exe,cmd:C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.exe -NoLogo"
+            ),
+            "{with_args}"
+        );
+        // A window program, and a console program whose path needs quotes, are left as they were.
+        let plain = app_arguments(&cfg(), "pw", &app("Notepad", r"C:\Windows\notepad.exe", "", "")).unwrap();
+        assert!(!plain.contains("conhost"), "{plain}");
+        let spaced = app_arguments(&cfg(), "pw", &app("PS7", r"C:\Program Files\PowerShell\7\pwsh.exe", "", "")).unwrap();
+        assert!(!spaced.contains("conhost"), "{spaced}");
     }
 
     #[test]

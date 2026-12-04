@@ -12,6 +12,12 @@ release is cut.
 
 ### Fixed
 
+- The update button installed nothing when the new version was a newer beta of
+  the same version (or its stable release): the packages carry the same package
+  version, so the package manager answered "already installed" and the app
+  reported success. The app now tells dnf, apt and zypper to reinstall the file
+  in that case. Fixes #8.
+
 - Apps opened as an empty window that could not be moved or closed (Command
   Prompt, Notepad, Microsoft Edge, Remote Desktop) on a computer with more than
   one screen, when the app was started from a screen other than the top-left

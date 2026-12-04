@@ -597,18 +597,26 @@ fn replace_appimage(progress: &dyn Fn(&str), state: &Arc<UpdateState>, key: &str
 }
 
 /// The command that installs `file` as root, asking for the password in the
-/// desktop's own dialog.
-fn package_command(method: &Method, file: &Path) -> Command {
+/// desktop's own dialog. `reinstall` is for a file with the same package
+/// version as the installed one (a newer beta of the same version, or its
+/// stable release): a plain install would do nothing and still succeed.
+fn package_command(method: &Method, file: &Path, reinstall: bool) -> Command {
     let mut cmd = Command::new("pkexec");
     match method {
         Method::Deb => {
             cmd.args(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"]);
+            if reinstall {
+                cmd.arg("--reinstall");
+            }
         }
         Method::Rpm("zypper") => {
             cmd.args(["zypper", "--non-interactive", "install", "--allow-unsigned-rpm"]);
+            if reinstall {
+                cmd.arg("--force");
+            }
         }
         _ => {
-            cmd.args(["dnf", "install", "-y"]);
+            cmd.args(["dnf", if reinstall { "reinstall" } else { "install" }, "-y"]);
         }
     }
     cmd.arg(file);
@@ -654,7 +662,9 @@ fn run_update(app: &AppHandle, state: &Arc<UpdateState>, version: &str) -> Resul
                 return Err(CANCELLED.to_string());
             }
             progress("Installing… the desktop asks for your password");
-            let out = package_command(method, &file).output().map_err(|e| format!("Could not start the package manager: {e}"))?;
+            let out = package_command(method, &file, release.version == installed)
+                .output()
+                .map_err(|e| format!("Could not start the package manager: {e}"))?;
             if out.status.success() {
                 Ok(())
             } else {
@@ -935,13 +945,32 @@ mod tests {
 
     #[test]
     fn the_package_command_asks_for_the_password_with_pkexec() {
-        let args = |m: &Method| {
-            let c = package_command(m, Path::new("/tmp/x.pkg"));
+        let args = |m: &Method, reinstall: bool| {
+            let c = package_command(m, Path::new("/tmp/x.pkg"), reinstall);
             std::iter::once(c.get_program()).chain(c.get_args()).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
         };
-        assert_eq!(args(&Method::Deb), ["pkexec", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "/tmp/x.pkg"]);
-        assert_eq!(args(&Method::Rpm("dnf")), ["pkexec", "dnf", "install", "-y", "/tmp/x.pkg"]);
-        assert_eq!(args(&Method::Rpm("zypper"))[..3], ["pkexec", "zypper", "--non-interactive"]);
+        assert_eq!(
+            args(&Method::Deb, false),
+            ["pkexec", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "/tmp/x.pkg"]
+        );
+        assert_eq!(args(&Method::Rpm("dnf"), false), ["pkexec", "dnf", "install", "-y", "/tmp/x.pkg"]);
+        assert_eq!(args(&Method::Rpm("zypper"), false)[..3], ["pkexec", "zypper", "--non-interactive"]);
+    }
+
+    #[test]
+    fn a_file_with_the_installed_package_version_is_reinstalled() {
+        // Every beta of a version has the same package version as the one
+        // before it: a plain install says "already installed" and does nothing.
+        let args = |m: &Method| {
+            let c = package_command(m, Path::new("/tmp/x.pkg"), true);
+            std::iter::once(c.get_program()).chain(c.get_args()).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            args(&Method::Deb),
+            ["pkexec", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--reinstall", "/tmp/x.pkg"]
+        );
+        assert_eq!(args(&Method::Rpm("dnf")), ["pkexec", "dnf", "reinstall", "-y", "/tmp/x.pkg"]);
+        assert!(args(&Method::Rpm("zypper")).contains(&"--force".to_string()));
     }
 
     // Made with minisign 0.11 (Ubuntu 24.04, as the Release workflow uses):

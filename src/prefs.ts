@@ -18,6 +18,8 @@ export interface Settings {
   reduce_motion: boolean;
   /** Look for a newer version of this app when it starts. */
   check_updates: boolean;
+  /** Also offer beta versions (test builds) as updates. */
+  beta_updates: boolean;
 }
 
 export let settings: Settings = {
@@ -32,6 +34,7 @@ export let settings: Settings = {
   experimental: false,
   reduce_motion: false,
   check_updates: true,
+  beta_updates: false,
 };
 
 const listeners: (() => void)[] = [];

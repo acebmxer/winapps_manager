@@ -43,6 +43,9 @@ pub struct Settings {
     /// Look for a newer version of this app (on GitHub) when it starts.
     #[serde(default = "yes")]
     pub(crate) check_updates: bool,
+    /// Also offer beta versions (test builds from the dev branch) as updates.
+    #[serde(default)]
+    pub(crate) beta_updates: bool,
 }
 
 /// Application scaling can be anything FreeRDP takes for `/scale-desktop`.
@@ -78,6 +81,7 @@ impl Default for Settings {
             experimental: false,
             reduce_motion: false,
             check_updates: true,
+            beta_updates: false,
         }
     }
 }
@@ -141,6 +145,11 @@ fn parse(text: &str) -> Settings {
     serde_json::from_str::<Settings>(text).ok().filter(|s| s.validate().is_ok()).unwrap_or_default()
 }
 
+/// Whether updates also come from the beta channel.
+pub(crate) fn beta_updates(app: &AppHandle) -> bool {
+    get_settings(app.clone()).beta_updates
+}
+
 #[tauri::command]
 pub fn get_settings(app: AppHandle) -> Settings {
     let Ok(dir) = config_dir(&app) else { return Settings::default() };
@@ -195,6 +204,9 @@ mod tests {
         assert!(d.check_updates, "on unless the person turns it off");
         assert!(parse(r#"{"theme": "dark"}"#).check_updates, "a file from before this setting");
         assert!(!parse(r#"{"check_updates": false}"#).check_updates);
+        assert!(!d.beta_updates, "betas only when the person asks for them");
+        assert!(!parse(r#"{"theme": "dark"}"#).beta_updates, "a file from before this setting");
+        assert!(parse(r#"{"beta_updates": true}"#).beta_updates);
         for good in [100, 140, 180] {
             assert!(Settings { display_scale: good, ..Settings::default() }.validate().is_ok(), "{good}");
         }

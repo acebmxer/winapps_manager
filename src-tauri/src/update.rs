@@ -1,7 +1,8 @@
 //! Finding out whether a newer WinApps-Manager exists and installing it.
 //!
-//! The check reads the latest stable release of this project on GitHub. Nothing
-//! is downloaded without a click. Installing downloads the file that matches
+//! The check reads the latest stable release of this project on GitHub, or,
+//! when the "beta updates" setting is on, the newest release including beta
+//! pre-releases. Nothing is downloaded without a click. Installing downloads the file that matches
 //! how this copy was installed, checks the release's `SHA256SUMS` against its
 //! signature (`SHA256SUMS.minisig`, made by the Release workflow with this
 //! project's minisign key, whose signed comment names the release's tag) and
@@ -56,6 +57,12 @@ const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
 const CANCEL_CHECK: Duration = Duration::from_millis(250);
 /// The error a download stopped by Cancel ends with.
 const CANCELLED: &str = "Cancelled";
+/// Set by the dev-branch release build to its beta number; a stable build has
+/// none. It tells the update check which beta this copy is (a beta and the
+/// stable release of one version carry the same version number).
+const BETA_BUILD: Option<&str> = option_env!("WAM_BETA_BUILD");
+/// Sorts a stable release above every beta of the same version.
+const STABLE: u64 = u64::MAX;
 /// The window listens for this event to show how far the update is.
 const PROGRESS_EVENT: &str = "update-progress";
 
@@ -77,13 +84,19 @@ pub struct Update {
     note: String,
 }
 
+/// A release's place in time: version numbers, then beta number (`STABLE` for
+/// a stable release).
+type Rank = ((u64, u64, u64), u64);
+
 #[derive(Debug)]
 struct Release {
-    /// The release's tag as published, such as `v0.2.1`.
+    /// The release's tag as published, such as `v0.2.1-beta.3`.
     tag: String,
-    version: (u64, u64, u64),
-    /// The tag without its `v`, such as `0.2.1`.
+    /// The version the release's files are named after, such as `0.2.1`.
+    version: String,
+    /// The tag without its `v`, such as `0.2.1` or `0.2.1-beta.3`.
     label: String,
+    rank: Rank,
     notes: String,
     page: String,
     /// (file name, download address)
@@ -122,6 +135,32 @@ fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
     let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
     let v = (parts.next()??, parts.next()??, parts.next()??);
     parts.next().is_none().then_some(v)
+}
+
+/// A release tag as a `Rank`: `v0.2.1` is stable, `v0.2.1-beta.3` is beta 3,
+/// any other pre-release suffix sorts below every beta.
+fn parse_release(tag: &str) -> Option<Rank> {
+    let version = parse_version(tag)?;
+    let tag = tag.trim().trim_start_matches('v');
+    let beta = match tag.split_once('-') {
+        None => STABLE,
+        Some((_, pre)) => pre.strip_prefix("beta.").and_then(|n| n.split('+').next()).and_then(|n| n.parse().ok()).unwrap_or(0),
+    };
+    Some((version, beta))
+}
+
+/// The running app's `Rank` from its version and its beta build number, if any.
+fn running_rank(version: &str, beta: Option<&str>) -> Option<Rank> {
+    let version = parse_version(version)?;
+    Some((version, beta.and_then(|n| n.parse().ok()).unwrap_or(STABLE)))
+}
+
+/// The running app's version as shown: `0.2.1`, or `0.2.1-beta.3` for a beta build.
+fn running_label(version: &str, beta: Option<&str>) -> String {
+    match beta.and_then(|n| n.parse::<u64>().ok()) {
+        Some(n) => format!("{version}-beta.{n}"),
+        None => version.to_string(),
+    }
 }
 
 fn config_builder() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
@@ -227,30 +266,30 @@ impl Transport for Guarded {
 }
 
 /// The release check's address, and whether it is the test override.
-fn releases_url() -> (String, bool) {
-    releases_url_from(std::env::var(RELEASES_URL_ENV).ok(), cfg!(debug_assertions))
+fn releases_url(beta: bool) -> (String, bool) {
+    releases_url_from(std::env::var(RELEASES_URL_ENV).ok(), cfg!(debug_assertions), beta)
 }
 
-fn releases_url_from(override_url: Option<String>, debug_build: bool) -> (String, bool) {
+fn releases_url_from(override_url: Option<String>, debug_build: bool, beta: bool) -> (String, bool) {
     match override_url {
         Some(url) if debug_build && !url.is_empty() => (url, true),
-        // `latest` never returns a pre-release.
+        // `latest` never returns a pre-release; the list does.
+        _ if beta => (format!("https://api.github.com/repos/{REPO}/releases?per_page=30"), false),
         _ => (format!("https://api.github.com/repos/{REPO}/releases/latest"), false),
     }
 }
 
 /// Files may only come from this repo's own release `tag` (unless testing).
+/// A beta and the stable release of one version have files of the same names,
+/// so the tag in the address is what keeps one from passing as the other.
 fn download_allowed(url: &str, tag: &str, overridden: bool) -> bool {
     overridden || url.starts_with(&format!("https://github.com/{REPO}/releases/download/{tag}/"))
 }
 
 fn release_from(doc: &serde_json::Value, overridden: bool) -> Result<Release, String> {
     let tag = doc["tag_name"].as_str().ok_or("The release has no tag")?.trim();
-    // A tag with a suffix (`-beta.1`) is a pre-release: never offered.
-    if tag.contains('-') {
-        return Err(format!("{tag} is a pre-release"));
-    }
-    let version = parse_version(tag).ok_or_else(|| format!("Cannot read the release version {tag}"))?;
+    let rank = parse_release(tag).ok_or_else(|| format!("Cannot read the release version {tag}"))?;
+    let ((major, minor, patch), _) = rank;
     let assets = doc["assets"]
         .as_array()
         .map(|list| {
@@ -262,17 +301,19 @@ fn release_from(doc: &serde_json::Value, overridden: bool) -> Result<Release, St
         .unwrap_or_default();
     Ok(Release {
         tag: tag.to_string(),
-        version,
+        version: format!("{major}.{minor}.{patch}"),
         label: tag.trim_start_matches('v').to_string(),
+        rank,
         notes: doc["body"].as_str().unwrap_or("").chars().take(MAX_NOTES).collect(),
         page: doc["html_url"].as_str().unwrap_or("").to_string(),
         assets,
     })
 }
 
-/// The latest stable release.
-fn fetch_release() -> Result<Release, String> {
-    let (url, overridden) = releases_url();
+/// The newest release of the chosen channel: the latest stable one, or the
+/// newest of all (betas included) when `beta` is set.
+fn fetch_release(beta: bool) -> Result<Release, String> {
+    let (url, overridden) = releases_url(beta);
     let mut response = agent()
         .get(&url)
         .header("Accept", "application/vnd.github+json")
@@ -280,7 +321,31 @@ fn fetch_release() -> Result<Release, String> {
         .map_err(|e| format!("Could not check for updates: {e}"))?;
     let text = response.body_mut().read_to_string().map_err(|e| format!("Could not read the release information: {e}"))?;
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("Unexpected release information: {e}"))?;
-    release_from(&doc, overridden)
+    let release = match doc.as_array() {
+        None => release_from(&doc, overridden)?,
+        Some(list) => newest(list, overridden)?,
+    };
+    stable_channel_check(&release, beta)?;
+    Ok(release)
+}
+
+/// The newest published release in GitHub's list of releases.
+fn newest(list: &[serde_json::Value], overridden: bool) -> Result<Release, String> {
+    list.iter()
+        .filter(|d| d["draft"].as_bool() != Some(true))
+        .filter_map(|d| release_from(d, overridden).ok())
+        .max_by_key(|r| r.rank)
+        .ok_or_else(|| "No releases were found".to_string())
+}
+
+/// With beta versions off, only a stable release is offered, even if the
+/// reply for the latest release names a beta.
+fn stable_channel_check(release: &Release, beta: bool) -> Result<(), String> {
+    if beta || release.rank.1 == STABLE {
+        Ok(())
+    } else {
+        Err(format!("The latest release is reported as {}, a beta, while beta versions are off. Nothing is offered.", release.label))
+    }
 }
 
 fn find_in_path(program: &str) -> Option<PathBuf> {
@@ -317,7 +382,7 @@ fn plan(release: &Release) -> Result<Plan, String> {
     if let Method::AppImage(path) = &method {
         appimage_folder_writable(path)?;
     }
-    let v = &release.label;
+    let v = &release.version;
     let name = match &method {
         Method::AppImage(_) => format!("winapps-manager_{v}_amd64.AppImage"),
         Method::Deb => format!("winapps-manager_{v}_amd64.deb"),
@@ -368,7 +433,7 @@ fn expected_hash(sums: &str, name: &str) -> Option<String> {
 /// named by `WAM_RELEASES_KEY` when it is set.
 fn signing_key() -> Result<String, String> {
     match std::env::var(RELEASES_KEY_ENV).ok().filter(|k| !k.is_empty()) {
-        Some(path) if releases_url().1 => std::fs::read_to_string(&path).map_err(|e| format!("Could not read {path}: {e}")),
+        Some(path) if releases_url(false).1 => std::fs::read_to_string(&path).map_err(|e| format!("Could not read {path}: {e}")),
         _ => Ok(SIGNING_KEY.to_string()),
     }
 }
@@ -568,11 +633,11 @@ fn run_update(app: &AppHandle, state: &Arc<UpdateState>, version: &str) -> Resul
     let installed = app.package_info().version.to_string();
     let progress = |text: &str| tell(app, text);
     progress("Checking the latest release…");
-    let release = fetch_release()?;
+    let release = fetch_release(crate::settings::beta_updates(app))?;
     if release.label != version {
         return Err(format!("Version {} is now the latest, not {version}. Check for updates again.", release.label));
     }
-    if parse_version(&installed).is_some_and(|have| have >= release.version) {
+    if running_rank(&installed, BETA_BUILD).is_some_and(|have| have >= release.rank) {
         return Err("This copy is already up to date".to_string());
     }
     let plan = plan(&release)?;
@@ -605,16 +670,16 @@ fn run_update(app: &AppHandle, state: &Arc<UpdateState>, version: &str) -> Resul
 /// The version this copy is.
 #[tauri::command]
 pub fn app_version(app: AppHandle) -> String {
-    app.package_info().version.to_string()
+    running_label(&app.package_info().version.to_string(), BETA_BUILD)
 }
 
-/// The latest release when it is newer than the running app, else `None`.
+/// The newest release of the chosen channel when it is newer than the running app, else `None`.
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> Result<Option<Update>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let release = fetch_release()?;
-        let current = parse_version(&app.package_info().version.to_string()).ok_or("Cannot read the app version")?;
-        if release.version <= current {
+        let release = fetch_release(crate::settings::beta_updates(&app))?;
+        let current = running_rank(&app.package_info().version.to_string(), BETA_BUILD).ok_or("Cannot read the app version")?;
+        if release.rank <= current {
             return Ok(None);
         }
         let (can_install, note) = match plan(&release) {
@@ -703,12 +768,57 @@ mod tests {
     }
 
     #[test]
-    fn a_pre_release_is_never_offered() {
+    fn releases_are_read_from_their_tags() {
         let doc = |tag: &str| serde_json::json!({"tag_name": tag});
         assert!(release_from(&doc("v0.2.1"), false).is_ok());
-        assert!(release_from(&doc("v0.2.1-beta.3"), false).unwrap_err().contains("pre-release"));
+        let beta = release_from(&doc("v0.2.1-beta.3"), false).unwrap();
+        assert_eq!(
+            (beta.label.as_str(), beta.version.as_str()),
+            ("0.2.1-beta.3", "0.2.1"),
+            "files are named after the version, not the beta"
+        );
         assert!(release_from(&doc("latest"), false).is_err());
         assert!(release_from(&serde_json::json!({}), false).is_err());
+    }
+
+    #[test]
+    fn releases_rank_stable_above_their_betas() {
+        let r = |tag: &str| parse_release(tag).unwrap();
+        assert!(r("v0.2.1") > r("v0.2.1-beta.12"));
+        assert!(r("v0.2.1-beta.12") > r("v0.2.1-beta.9"));
+        assert!(r("v0.2.1-beta.1") > r("v0.2.0"));
+        assert!(r("v0.2.1-rc1") < r("v0.2.1-beta.1"));
+    }
+
+    #[test]
+    fn a_beta_build_knows_which_beta_it_is() {
+        let stable = running_rank("0.2.1", None);
+        let beta = running_rank("0.2.1", Some("12"));
+        assert_eq!(stable, parse_release("v0.2.1"));
+        assert_eq!(beta, parse_release("v0.2.1-beta.12"));
+        assert!(beta < stable, "the stable release is offered to a beta of the same version");
+        // An empty build variable (a stable build) is not a beta.
+        assert_eq!(running_rank("0.2.1", Some("")), stable);
+        assert_eq!(running_label("0.2.1", Some("12")), "0.2.1-beta.12");
+        assert_eq!(running_label("0.2.1", Some("")), "0.2.1");
+        assert_eq!(running_label("0.2.1", None), "0.2.1");
+    }
+
+    #[test]
+    fn the_newest_release_wins_and_a_draft_is_skipped() {
+        let doc = |tag: &str, draft: bool| serde_json::json!({"tag_name": tag, "draft": draft});
+        let list = serde_json::json!([doc("v0.2.1-beta.3", false), doc("v0.2.1", true), doc("v0.2.1-beta.2", false), doc("v0.2.0", false)]);
+        assert_eq!(newest(list.as_array().unwrap(), false).unwrap().label, "0.2.1-beta.3");
+        assert!(newest(&[], false).is_err());
+    }
+
+    #[test]
+    fn stable_channel_offers_no_beta() {
+        let release = |tag: &str| release_from(&serde_json::json!({"tag_name": tag}), false).unwrap();
+        assert!(stable_channel_check(&release("v0.3.4"), false).is_ok());
+        assert!(stable_channel_check(&release("v0.3.4-beta.2"), true).is_ok());
+        let err = stable_channel_check(&release("v0.3.4-beta.2"), false).unwrap_err();
+        assert!(err.contains("0.3.4-beta.2"), "{err}");
     }
 
     #[test]
@@ -769,10 +879,14 @@ mod tests {
         let address = "http://127.0.0.1:1/releases/latest";
         let local = Some(address.to_string());
         let github = format!("https://api.github.com/repos/{REPO}/releases/latest");
-        assert_eq!(releases_url_from(local.clone(), false), (github.clone(), false));
-        assert_eq!(releases_url_from(local.clone(), true), (address.to_string(), true));
-        assert_eq!(releases_url_from(Some(String::new()), true), (github.clone(), false));
-        assert_eq!(releases_url_from(None, true), (github, false));
+        let list = format!("https://api.github.com/repos/{REPO}/releases?per_page=30");
+        assert_eq!(releases_url_from(local.clone(), false, false), (github.clone(), false));
+        assert_eq!(releases_url_from(local.clone(), false, true), (list.clone(), false));
+        assert_eq!(releases_url_from(local.clone(), true, false), (address.to_string(), true));
+        assert_eq!(releases_url_from(local.clone(), true, true), (address.to_string(), true));
+        assert_eq!(releases_url_from(Some(String::new()), true, false), (github.clone(), false));
+        assert_eq!(releases_url_from(None, true, true), (list, false));
+        assert_eq!(releases_url_from(None, true, false), (github, false));
     }
 
     #[test]

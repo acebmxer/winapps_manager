@@ -32,7 +32,10 @@ release is cut.
   install" fetches the file for how this copy was installed, checks its
   signature and checksum, and then replaces the AppImage or installs the
   `.deb` or `.rpm` (the desktop asks for your password). Nothing is installed
-  unless the signature and checksum match.
+  unless the signature and checksum match. "Include beta versions" (off unless
+  you turn it on) also offers the test builds published from the dev branch,
+  such as `0.1.0-beta.2`; a beta shows its own number in the version line, and
+  turning the switch off goes back to final releases only. Fixes #5.
 - The WinApps service inside Windows is kept the same as the one this app
   carries. When the machine comes up with a different one, the app sends it
   the new program and waits up to 45 seconds for it to answer. A service from

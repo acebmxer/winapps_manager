@@ -173,7 +173,8 @@ release for that version. Publishing the draft creates the tag, so the files
 are already there. Running the workflow by hand on `dev` (Actions → Release →
 Run workflow) publishes a **beta** pre-release at once, tagged
 `v<version>-beta.<n>`, counting up from 1 for each version, its notes listing
-what `CHANGELOG.md` has under `[Unreleased]`. Betas are never "latest". Version
+what `CHANGELOG.md` has under `[Unreleased]`. Betas are never "latest"; the
+app offers them only when Settings → About → **Include beta versions** is on. Version
 `0.0.0`, used until the first release, is never released.
 
 To build and smoke-test locally (needs podman or docker for the tests):

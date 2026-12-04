@@ -86,6 +86,8 @@ for (const input of Array.from(document.querySelectorAll<HTMLInputElement | HTML
     const value = input instanceof HTMLInputElement && input.type === "checkbox" ? input.checked : input.dataset.type === "number" ? Number(input.value) : input.value;
     await save({ [key]: value });
     showSetting(input, key);
+    // Beta versions on or off changes which release is the newest: look again.
+    if (key === "beta_updates") void checkForUpdate(false);
   });
 }
 

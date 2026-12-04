@@ -3,6 +3,13 @@ description: >
   Builds the AppImage, .deb and .rpm and collects them, with SHA256SUMS, in
   release/. Used by the Build workflow (every push) and the Release workflow,
   so the two cannot drift apart. Run actions/checkout first.
+inputs:
+  beta:
+    description: >
+      The beta number when this is a beta build (the app then knows which beta
+      it is, for its update check); empty for a stable build.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -35,6 +42,8 @@ runs:
       shell: bash
     - run: npx tauri build -- --locked
       shell: bash
+      env:
+        WAM_BETA_BUILD: ${{ inputs.beta }}
     - name: Collect release files
       run: |
         version=$(node -p "require('./src-tauri/tauri.conf.json').version")

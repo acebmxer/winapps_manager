@@ -156,7 +156,7 @@ export async function renderAbout() {
   rows.push(link("Licence", "MIT: free to use, change and share", "Read it", `${PROJECT}/blob/main/LICENSE`));
   rows.push(link("Project page", "The source code, the releases, and where to report a problem", "Open", PROJECT));
   rows.push(row("Not affiliated with Microsoft", "WinApps-Manager is not made, endorsed or sponsored by Microsoft. Windows is a trademark of Microsoft Corporation. Windows is not part of this app: the machine downloads it when you set it up, and using it needs a Windows licence"));
-  // The first row, the start-up switch, is in the page itself and stays.
-  const fixed = box.querySelector(":scope > .row.fixed");
-  box.replaceChildren(...(fixed ? [fixed] : []), ...rows);
+  // The first rows, the update switches, are in the page itself and stay.
+  const fixed = Array.from(box.querySelectorAll(":scope > .row.fixed"));
+  box.replaceChildren(...fixed, ...rows);
 }

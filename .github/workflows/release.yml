@@ -1,0 +1,248 @@
+name: Release
+
+run-name: ${{ inputs.description || github.event.head_commit.message || 'Release' }}
+
+# When the app version changes on main, or when started by hand (Actions ->
+# Release -> Run workflow, on main or dev): builds the AppImage, .deb and .rpm,
+# installs each in clean Ubuntu, Fedora, openSUSE and Arch containers
+# (scripts/smoke_test.sh), then attaches them with SHA256SUMS, signed with
+# minisign (SHA256SUMS.minisig, key in the MINISIGN_SECRET_KEY repo secret,
+# checked against src-tauri/minisign.pub), to a release. Builds on Ubuntu 22.04
+# so the AppImage needs no newer glibc than that.
+#
+# main -> DRAFT stable release, tag v<version>. Publishing the draft creates the
+#         tag, so the files are already there when it goes public.
+# dev  -> only by hand. Beta pre-release, tag v<version>-beta.<n>, n counting
+#         up per version, published at once with the files attached.
+#         Pre-releases are never "latest".
+#
+# Version 0.0.0 (the version before the first release) is never released.
+on:
+  push:
+    branches: [main]
+    paths: ["src-tauri/tauri.conf.json"]
+  workflow_dispatch:
+    inputs:
+      description:
+        description: Title shown in the Actions run list (optional)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # The path filter fires on any edit to tauri.conf.json. A push only releases
+  # when the version itself changed; a manual run always goes ahead.
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+
+      - id: check
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          now=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          changed=true
+          if [[ "$now" == "0.0.0" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+              echo "Version is 0.0.0 (not released yet). Not releasing."
+              changed=false
+            else
+              echo "::error::Version is 0.0.0; set the release version in src-tauri/tauri.conf.json (and package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock) first"
+              exit 1
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == "push" && -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "$BEFORE"
+            # The file did not exist before the first app commit: that counts as a change.
+            if before_conf=$(git show "$BEFORE:src-tauri/tauri.conf.json" 2>/dev/null); then
+              before=$(printf '%s' "$before_conf" | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")
+              if [[ "$before" == "$now" ]]; then
+                echo "Version is still $now; tauri.conf.json changed for another reason. Not releasing."
+                changed=false
+              fi
+            fi
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      # Signing happens last, after the build and smoke tests; check now that
+      # it can, rather than failing after all of them.
+      - name: Check the signing key is set up
+        if: steps.check.outputs.changed == 'true'
+        env:
+          HAS_SECRET: ${{ secrets.MINISIGN_SECRET_KEY != '' }}
+        run: |
+          if [[ "$HAS_SECRET" != "true" ]]; then
+            echo "::error::The MINISIGN_SECRET_KEY repo secret is not set; releases must be signed"
+            exit 1
+          fi
+          if [[ ! -s src-tauri/minisign.pub ]]; then
+            echo "::error::src-tauri/minisign.pub is missing; add the public half of the signing key to the repo"
+            exit 1
+          fi
+
+  build:
+    needs: version
+    if: needs.version.outputs.changed == 'true'
+    runs-on: ubuntu-22.04
+    outputs:
+      beta: ${{ steps.beta.outputs.n }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Stable and beta alike: a beta of a version that is already released would
+      # be labelled with the old number (v0.2.1-beta.12 after v0.2.1).
+      - name: Stop if this version is already released
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "::error::v$version is already tagged; bump the version in src-tauri/tauri.conf.json (and package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock) on this branch first"
+            exit 1
+          fi
+
+      # The three files must carry the same version, or the packages, the app
+      # and the tag disagree.
+      - name: Check the version is the same everywhere
+        run: |
+          conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          pkg=$(node -p "require('./package.json').version")
+          lock=$(node -p "require('./package-lock.json').version")
+          cargo=$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -1)
+          if ! [[ "$conf" == "$pkg" && "$conf" == "$lock" && "$conf" == "$cargo" ]]; then
+            echo "::error::Versions differ: tauri.conf.json $conf, package.json $pkg, package-lock.json $lock, Cargo.toml $cargo"
+            exit 1
+          fi
+
+      # Betas count up per version: v0.2.2-beta.1, .2, .3. The next number is one
+      # above the highest beta tag of this version already on the remote.
+      - name: Number this beta
+        id: beta
+        if: github.ref_name != 'main'
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          last=$(git ls-remote --tags origin "refs/tags/v$version-beta.*" \
+            | sed -n 's|.*-beta\.\([0-9]*\)$|\1|p' | sort -n | tail -1)
+          echo "n=$(( ${last:-0} + 1 ))" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/build-packages
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [ubuntu, fedora, opensuse, arch]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: release
+
+      - name: Verify checksums
+        working-directory: release
+        run: sha256sum -c SHA256SUMS
+
+      - run: scripts/smoke_test.sh "${{ matrix.distro }}" release
+
+  release:
+    needs: [build, smoke]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      # Checkout first: on an empty workspace it clears the folder, which would
+      # delete files downloaded before it.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: release
+
+      - name: Release tag
+        id: tag
+        env:
+          BETA_NUMBER: ${{ needs.build.outputs.beta }}
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          tag="v$version"
+          if [[ "$GITHUB_REF_NAME" != "main" ]]; then
+            tag="v$version-beta.$BETA_NUMBER"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # Signed here, after the smoke tests, so the key is only ever in this job.
+      # The signed comment names the tag: a beta and the stable release of one
+      # version have files of the same names.
+      - name: Sign SHA256SUMS
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if [[ -z "$MINISIGN_SECRET_KEY" ]]; then
+            echo "::error::The MINISIGN_SECRET_KEY repo secret is not set; releases must be signed"
+            exit 1
+          fi
+          if [[ ! -s src-tauri/minisign.pub ]]; then
+            echo "::error::src-tauri/minisign.pub is missing; add the public half of the signing key to the repo"
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          key="$RUNNER_TEMP/minisign.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
+          minisign -S -s "$key" -m release/SHA256SUMS -t "tag:$TAG"
+          minisign -V -p src-tauri/minisign.pub -m release/SHA256SUMS | tee "$RUNNER_TEMP/verify.txt"
+          if ! grep -qxF "Trusted comment: tag:$TAG" "$RUNNER_TEMP/verify.txt"; then
+            echo "::error::The signature does not name $TAG"
+            exit 1
+          fi
+
+      - name: Create or refresh the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          tag=$TAG
+          title="$tag"
+          flags=(--draft)
+          notes="Stable release. Checksums for every file are in SHA256SUMS, signed in SHA256SUMS.minisig."
+          if [[ "$GITHUB_REF_NAME" != "main" ]]; then
+            flags=(--prerelease)
+            # What is new in this beta is what CHANGELOG.md lists under [Unreleased].
+            unreleased=$(awk '/^## \[Unreleased\]/{f=1; next} /^## \[/{f=0} f' CHANGELOG.md)
+            notes=$(printf '%s\n\n%s' "Beta build from the $GITHUB_REF_NAME branch, for testing before it reaches main. Checksums for every file are in SHA256SUMS, signed in SHA256SUMS.minisig." "$unreleased")
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # A beta is published on creation, so only a stable release is protected once public.
+            if [[ "$GITHUB_REF_NAME" == "main" && "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != "true" ]]; then
+              echo "::error::$tag is already published; not touching it"
+              exit 1
+            fi
+            # The files are rebuilt from this commit, so the tag must point here too.
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+            if [[ "$GITHUB_REF_NAME" != "main" ]]; then
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes"
+            fi
+            gh release upload "$tag" release/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" release/* \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$title" "${flags[@]}" \
+              --notes "$notes"
+          fi

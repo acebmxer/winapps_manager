@@ -12,10 +12,12 @@ release is cut.
 
 ### Fixed
 
-- Command Prompt, PowerShell and other console programs opened as an empty
-  window with no prompt that could not be moved or closed (Windows 11 sent
-  them to Windows Terminal). They now open in the classic console window.
-  Fixes #4.
+- Apps opened as an empty window that could not be moved or closed (Command
+  Prompt, Notepad, Microsoft Edge, Remote Desktop) on a computer with more than
+  one screen whose main screen is not the top-left one. FreeRDP only draws app
+  windows on the top-left screen, so the app now publishes them there (a
+  `/monitors` line of your own in Settings still wins). Command Prompt, PowerShell and WSL also open in the classic console
+  window instead of Windows Terminal. Fixes #4.
 
 ### Added
 

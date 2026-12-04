@@ -195,7 +195,7 @@ fn freerdp_has_sound(buildconfig: &str) -> bool {
     buildconfig.split_whitespace().any(|t| matches!(t, "WITH_PULSE=ON" | "WITH_ALSA=ON" | "WITH_PIPEWIRE=ON"))
 }
 
-fn output_of(program: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn output_of(program: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(program).args(args).stdin(Stdio::null()).output().ok()?;
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&out.stderr));

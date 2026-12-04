@@ -644,7 +644,9 @@ pub async fn app_launch(app: AppHandle, id: String) -> Result<(), String> {
             let found =
                 view(&dir).apps.into_iter().find(|a| a.id == id).ok_or("That app is not in the list any more. Refresh the list.")?;
             let launcher = checks::find_freerdp()?;
-            let text = app_arguments(&cfg, &password_for(&cfg)?, &found)? + &scaling_arguments(settings.app_scale);
+            let text = app_arguments(&cfg, &password_for(&cfg)?, &found)?
+                + &scaling_arguments(settings.app_scale)
+                + &rdp_args::app_screen_argument(&launcher);
             let text = rdp_args::apply(&text, &settings, false)?;
             open_window(&launcher, &text, &found.name, OPEN_WAIT, move |message| applog::record(&app, message))?;
             update_state(&dir, |state| {

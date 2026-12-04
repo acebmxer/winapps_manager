@@ -6,6 +6,7 @@
 //! "sound". A line of the user's with the name of one the app sends takes its
 //! place; any other line is added.
 
+use crate::checks::{output_of, Launcher};
 use crate::settings::Settings;
 
 /// What FreeRDP is told about the screens, for the whole desktop.
@@ -63,6 +64,48 @@ pub fn merge(defaults: Vec<String>, extra: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// One screen in FreeRDP's `/list:monitor` output: `      * [0] 2560x1440<tab>+2560+0`
+/// (the `*` marks the main screen).
+struct Screen {
+    id: u32,
+    main: bool,
+    x: i32,
+    y: i32,
+}
+
+fn parse_screens(list: &str) -> Vec<Screen> {
+    list.lines()
+        .filter_map(|line| {
+            let main = line.trim_start().starts_with('*');
+            let rest = line.trim_start().trim_start_matches('*').trim_start().strip_prefix('[')?;
+            let (id, rest) = rest.split_once(']')?;
+            let offset = rest.split_whitespace().nth(1)?;
+            let (x, y) = offset.strip_prefix('+')?.split_once('+')?;
+            Some(Screen { id: id.parse().ok()?, main, x: x.parse().ok()?, y: y.parse().ok()? })
+        })
+        .collect()
+}
+
+/// The screen an app window must be published on. FreeRDP opens and draws app
+/// windows only on the screen at the top-left corner (offset +0+0); on any
+/// other screen they stay empty and cannot be moved or closed. With one screen,
+/// or when the main screen already is that one, nothing needs saying. Otherwise
+/// it is the id of the screen at +0+0.
+pub fn app_screen(list: &str) -> Option<u32> {
+    let screens = parse_screens(list);
+    let origin = screens.iter().find(|s| s.x == 0 && s.y == 0)?;
+    (screens.len() > 1 && !origin.main).then_some(origin.id)
+}
+
+/// `/monitors:` for an app window on this computer's screens, or nothing.
+pub fn app_screen_argument(launcher: &Launcher) -> String {
+    let args: Vec<&str> = launcher.args.iter().map(String::as_str).chain(["/list:monitor"]).collect();
+    match output_of(&launcher.program, &args).as_deref().and_then(app_screen) {
+        Some(id) => format!("/monitors:{id}\n"),
+        None => String::new(),
+    }
 }
 
 /// What the settings add to the arguments of a window: `desktop` is the whole
@@ -130,6 +173,18 @@ mod tests {
         let defaults = ["/v:1", "/sound", "+clipboard", "+auto-reconnect"].map(String::from).to_vec();
         let merged = merge(defaults, &["/sound:rate:44100".to_string(), "-clipboard".to_string(), "/gfx:AVC444".to_string()]);
         assert_eq!(merged, ["/v:1", "/sound:rate:44100", "-clipboard", "+auto-reconnect", "/gfx:AVC444"]);
+    }
+
+    #[test]
+    fn apps_are_published_on_the_screen_at_the_top_left_corner() {
+        let two = "      * [0] 2560x1440\t+2560+0\n        [1] 2560x1440\t+0+0\n";
+        assert_eq!(app_screen(two), Some(1));
+        // The main screen is already the one at the corner.
+        assert_eq!(app_screen("      * [0] 2560x1440\t+0+0\n        [1] 2560x1440\t+2560+0\n"), None);
+        // One screen, no output, or no screen at the corner.
+        assert_eq!(app_screen("      * [0] 1920x1080\t+0+0\n"), None);
+        assert_eq!(app_screen(""), None);
+        assert_eq!(app_screen("      * [0] 1920x1080\t+100+0\n        [1] 1920x1080\t+2020+0\n"), None);
     }
 
     #[test]

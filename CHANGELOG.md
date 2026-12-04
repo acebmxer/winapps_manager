@@ -23,9 +23,9 @@ release is cut.
 
 ### Added
 
-- Settings → Maintenance: remove the Windows machine. You type the machine's
-  name to confirm, and choose whether the Windows disk is deleted too (it is
-  kept unless you tick the box). Your favourites, custom apps, `winapps.conf`
+- Settings → Maintenance: remove the Windows machine. The machine's
+  name is typed to confirm, and the Windows disk is deleted too only when its
+  box is ticked (it is kept otherwise). Favourites, custom apps, `winapps.conf`
   and the folder shared with Windows are never touched.
 - Settings → About: the version, the licence, a link to the project page and
   the notice that this app is not affiliated with Microsoft. "Check for
@@ -33,9 +33,9 @@ release is cut.
   app starts" turns off) finds a newer release on GitHub; "Download and
   install" fetches the file for how this copy was installed, checks its
   signature and checksum, and then replaces the AppImage or installs the
-  `.deb` or `.rpm` (the desktop asks for your password). Nothing is installed
-  unless the signature and checksum match. "Include beta versions" (off unless
-  you turn it on) also offers the test builds published from the dev branch,
+  `.deb` or `.rpm` (the desktop asks for the password). Nothing is installed
+  unless the signature and checksum match. "Include beta versions" (off by
+  default) also offers the test builds published from the dev branch,
   such as `0.1.0-beta.2`; a beta shows its own number in the version line, and
   turning the switch off goes back to final releases only. Fixes #5.
 - The WinApps service inside Windows is kept the same as the one this app
@@ -48,26 +48,26 @@ release is cut.
   opening another.
 - Devices page: share a folder on this computer with Windows (it shows up
   there as `\\host.lan\Data`), turn smart card passthrough on, and, as an
-  experimental feature, hand USB devices to Windows. A device you give to
+  experimental feature, hand USB devices to Windows. A device given to
   Windows is remembered and goes back to it each time the machine starts and
   the device is plugged in, and it follows the device being unplugged and
-  plugged back in. A device this computer does not let you open yet says so,
+  plugged back in. A device this computer does not yet allow opening says so,
   and shows the one command that fixes it. USB devices need
   "Experimental features" (Settings → Advanced) and make the machine again
   once, so Windows restarts.
 - Settings → Machine: change the CPU cores and memory of the Windows machine
   (it is made again and restarts; Windows itself is kept), and start the
-  machine when you sign in to your desktop (no window opens).
+  machine at desktop sign-in (no window opens).
 - Settings → Display: display scaling (100, 140 or 180%) and multiple
   monitors (one, several, or one window across all) for the whole Windows
   desktop.
-- Settings → Remote Desktop (shown with "Show advanced settings"): your own
+- Settings → Remote Desktop (shown with "Show advanced settings"): custom
   FreeRDP arguments, one per line, added to the ones the app sends or
   replacing the one with the same name; and a switch for asking Windows
   whether a Remote Desktop session is connected.
 - Settings → Appearance: "Disable animations".
 - Custom apps: "Add an app" on the Apps page opens any program in Windows by
-  its path, with optional arguments and an icon (a picture from your computer,
+  its path, with optional arguments and an icon (a picture from this computer,
   or the program's own icon read from Windows). Right-click a custom app to
   edit or remove it, and any app to "Make a custom app from this", which is
   how a Start menu program gets other arguments. Custom apps are kept on this
@@ -77,10 +77,10 @@ release is cut.
   from 100% to 500%, for desktop programs and Store apps alike.
 - Apps page: the programs in Windows' Start menu and the apps from the
   Microsoft Store (Calculator, Photos and the like), with their icons, each
-  opening in its own window on your desktop. Search as you type (Enter opens
-  the highlighted app, the arrow keys move between apps), pin favourites with
-  the star or the right-click menu, see the apps you opened last, and sort by
-  how often you open them or by name; the page shows the apps as a grid or a
+  opening in its own window on the desktop. Search while typing (Enter opens
+  the highlighted app, the arrow keys move between apps), favourites pinned with
+  the star or the right-click menu, the apps opened last, and sorting by
+  how often an app is opened or by name; the apps show as a grid or a
   list. The list is read from Windows when the machine first runs and with
   Refresh, and is kept, so it shows while Windows is off. Opening an app
   while Windows is not running says so and offers to start it.
@@ -97,18 +97,18 @@ release is cut.
   last ten minutes, with a list of what happened (started, paused, service
   answered, session connected). The top bar shows the processor and memory
   use too. Two buttons open the whole Windows desktop in a Remote Desktop
-  window and the machine's screen in your browser.
-- The Windows clock is set to this computer's time after you resume a paused
-  machine and when the computer wakes from sleep, so Windows no longer keeps
+  window and the machine's screen in the browser.
+- The Windows clock is set to this computer's time after a paused
+  machine is resumed and when the computer wakes from sleep, so Windows no longer keeps
   the old time.
 - Logs page: this app's own log and the Windows machine's container log, each
   with Refresh and Copy.
 - Setup wizard: Check this computer, Where to install, Windows (Windows 11 or
-  10 in Pro, Enterprise or LTSC, 38 languages, or your own ISO file), Account,
+  10 in Pro, Enterprise or LTSC, 38 languages, or a custom ISO file), Account,
   Resources (cores, memory, disk), Folder sharing, and Install, with a summary
   of the machine beside every step. The install shows each step and what
   Windows prints, can be left and come back to, and can be cancelled. The
-  ISO file you choose is used for the install only and removed from the
+  chosen ISO file is used for the install only and removed from the
   container afterwards.
 - On Btrfs (the Fedora default) the Windows disk folder is set to copy-on-write
   free, which the Windows image asks for, so Windows setup does not stall on
@@ -117,24 +117,24 @@ release is cut.
   answers only requests that carry a secret chosen at install, and it is
   what the install waits for before calling Windows ready. Windows is also set
   up so apps can open in their own windows.
-- The Windows password is kept in your desktop's keyring (KWallet, GNOME
+- The Windows password is kept in the desktop's keyring (KWallet, GNOME
   Keyring) when `secret-tool` is installed, and `winapps.conf` then gets a
   command that fetches it, so no password sits in a file. Without a keyring the
-  password goes in `winapps.conf` (readable by you only), and the Setup page
+  password goes in `winapps.conf` (readable by the current user only), and the Setup page
   says so.
 - Setup page: checks that this computer can run Windows (Podman, hardware
   virtualization, the network device, FreeRDP 3 with sound, memory, processor,
   and 32 GB of free disk space), and says what to do about each one that fails
   (with the install command for Fedora, Debian/Ubuntu, Arch and openSUSE).
 - Machine page and power button: the status shows whether the Windows machine
-  is running, paused, stopped or stopped with an error, and you can start,
-  stop, restart, pause and resume it. The machine is a rootless Podman
+  is running, paused, stopped or stopped with an error, and it can be started,
+  stopped, restarted, paused and resumed. The machine is a rootless Podman
   container that listens on 127.0.0.1 only; the app never touches a container
   it did not create.
 - Settings → WinApps: shows what `~/.config/winapps/winapps.conf` holds (never
   the password) and, once a machine exists, updates its user, address, port and
   back end after showing exactly which lines change. Everything else in the
-  file, including your comments, stays as it is, and a copy of the original is
+  file, including its comments, stays as it is, and a copy of the original is
   kept next to it.
 - The app window: a top bar with the Apps, Machine, Devices, Settings, Setup
   and Logs pages (empty for now) and a status that reads "Not set up". It

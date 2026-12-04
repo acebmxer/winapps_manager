@@ -186,7 +186,7 @@
                 <div class="row">
                   <div class="label">
                     <label for="app-scale">Application scaling</label>
-                    <span>How large app windows are drawn. 100% is normal size; raise it on a screen with very small text. Used the next time an app is opened</span>
+                    <span>How large app windows are drawn. 100% is normal size; raise it on a screen with very small text. Used the next time an app is opened. Kept in winapps.conf as RDP_SCALE</span>
                   </div>
                   <select id="app-scale"></select>
                 </div>
@@ -220,8 +220,22 @@
                 <div class="row">
                   <div class="label">
                     <label for="freerdp-args">FreeRDP arguments</label>
-                    <span>One per line, added to the ones the app sends. A line with the name of one the app sends, such as /sound:rate:44100, replaces it. The connection itself (/v, /u, /p, /app) cannot be changed. Used the next time a window is opened</span>
-                    <textarea id="freerdp-args" data-setting="freerdp_args" rows="4" spellcheck="false" autocomplete="off" placeholder="/sound:rate:44100"></textarea>
+                    <span>For every window. One per line, added to the ones the app sends. A line with the name of one the app sends, such as /sound:rate:44100, replaces it. The connection itself (/v, /u, /p, /app) cannot be changed, and an argument cannot contain a space. Kept in winapps.conf as RDP_FLAGS, so the command-line WinApps uses them too. Used the next time a window is opened</span>
+                    <textarea id="freerdp-args" data-conf="RDP_FLAGS" rows="4" spellcheck="false" autocomplete="off" placeholder="/sound:rate:44100"></textarea>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="freerdp-args-desktop">FreeRDP arguments for the whole desktop</label>
+                    <span>Only when Windows is opened from the Machine page, after the ones above. Kept in winapps.conf as RDP_FLAGS_WINDOWS (newer versions of the command-line WinApps use it for "winapps windows")</span>
+                    <textarea id="freerdp-args-desktop" data-conf="RDP_FLAGS_WINDOWS" rows="2" spellcheck="false" autocomplete="off" placeholder="+span"></textarea>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="freerdp-args-apps">FreeRDP arguments for apps</label>
+                    <span>Only when an app is opened, after the ones for every window. Kept in winapps.conf as RDP_FLAGS_NON_WINDOWS</span>
+                    <textarea id="freerdp-args-apps" data-conf="RDP_FLAGS_NON_WINDOWS" rows="2" spellcheck="false" autocomplete="off" placeholder="/network:lan"></textarea>
                   </div>
                 </div>
                 <div class="row">

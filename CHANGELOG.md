@@ -10,6 +10,18 @@ release is cut.
 
 ## [Unreleased]
 
+### Changed
+
+- The FreeRDP arguments (Settings → Remote Desktop) and Application scaling
+  (Settings → Display) are now `RDP_FLAGS` and `RDP_SCALE` in `winapps.conf`:
+  the app used its own copy before, so the command-line WinApps and this app
+  could disagree. What an earlier version had saved is moved into the file the
+  first time this version starts (an argument with a space in it cannot be
+  written there and is listed in Logs). The arguments in the file now also
+  reach the windows this app opens (for example `/microphone` and `+home-drive`
+  when the file has them in `RDP_FLAGS`). An argument can no longer contain a
+  space, because WinApps splits the setting at spaces. Fixes #10.
+
 ### Fixed
 
 - The update button installed nothing when the new version was a newer beta of
@@ -29,6 +41,16 @@ release is cut.
 
 ### Added
 
+- Settings → WinApps edits every setting of `winapps.conf` (domain, virtual
+  machine name, desktop scaling, removable media folder, FreeRDP command, log,
+  pausing when idle, the timeouts and high-definition app windows), creates the
+  file when there is none, and shows what is in an existing one, so nobody has
+  to open the file. An empty value takes the line out of the file, so WinApps
+  uses its own default; the first change to an existing file still keeps a
+  copy of the original as `winapps.conf.wam-backup`. Comments and lines the app
+  does not know stay as they are. Fixes #10.
+- Settings → Remote Desktop: FreeRDP arguments for the whole desktop only
+  (`RDP_FLAGS_WINDOWS`) and for apps only (`RDP_FLAGS_NON_WINDOWS`).
 - More than one Windows machine. The Setup page sets up another machine next
   to the ones that exist (another edition, language or ISO file), each with its
   own name, install folder, disk, ports, CPU cores, memory, container program

@@ -20,7 +20,7 @@ use tauri::AppHandle;
 use crate::live::{connection_arguments, password_for, saved, spawn_freerdp_status};
 use crate::machine::{self, MachineConfig};
 use crate::settings::{self, config_dir, write_atomic};
-use crate::{applog, checks, guest, rdp_args};
+use crate::{applog, checks, guest, rdp_args, winapps_conf};
 
 /// The scan of the Start menu takes a few seconds on a machine with many programs.
 const LIST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -650,9 +650,9 @@ pub async fn app_launch(app: AppHandle, machine: String, id: String) -> Result<(
                 .ok_or("That app is not in the list any more. Refresh the list.")?;
             let launcher = checks::find_freerdp()?;
             let text = app_arguments(&cfg, &password_for(&app, &cfg)?, &found)?
-                + &scaling_arguments(settings.app_scale)
+                + &scaling_arguments(winapps_conf::app_scale())
                 + &rdp_args::app_screen_argument(&launcher);
-            let text = rdp_args::apply(&text, &settings, false)?;
+            let text = rdp_args::apply(&text, &settings, &winapps_conf::launch_flags(false)?, false);
             open_window(&launcher, &text, &found.name, OPEN_WAIT, move |message| applog::record(&app, message))?;
             update_state(&dir, |state| {
                 let usage = state.usage.entry(found.id.clone()).or_default();

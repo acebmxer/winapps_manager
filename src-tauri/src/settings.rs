@@ -13,11 +13,8 @@ pub struct Settings {
     /// "system" follows the desktop's light or dark setting.
     #[serde(default = "default_theme")]
     theme: String,
-    /// How large app windows are drawn, in percent of normal.
-    #[serde(default = "default_app_scale")]
-    pub(crate) app_scale: u32,
     /// How large Windows draws the whole desktop (FreeRDP `/scale`): 100, 140 or 180.
-    #[serde(default = "default_app_scale")]
+    #[serde(default = "default_display_scale")]
     pub(crate) display_scale: u32,
     /// Screens used by the whole desktop: "none" (one), "multi" or "span".
     #[serde(default = "default_monitors")]
@@ -25,9 +22,6 @@ pub struct Settings {
     /// Pass smart card readers on to Windows.
     #[serde(default)]
     pub(crate) smartcard: bool,
-    /// The user's own FreeRDP arguments, one per line (see `rdp_args`).
-    #[serde(default)]
-    pub(crate) freerdp_args: String,
     /// Ask Windows now and then whether someone is signed in over Remote Desktop.
     #[serde(default = "yes")]
     pub(crate) rdp_monitoring: bool,
@@ -56,14 +50,11 @@ pub struct Settings {
     pub(crate) engine: String,
 }
 
-/// Application scaling can be anything FreeRDP takes for `/scale-desktop`.
-const APP_SCALES: std::ops::RangeInclusive<u32> = 100..=500;
-
 fn default_theme() -> String {
     "system".to_string()
 }
 
-fn default_app_scale() -> u32 {
+fn default_display_scale() -> u32 {
     100
 }
 
@@ -79,11 +70,9 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: default_theme(),
-            app_scale: default_app_scale(),
-            display_scale: default_app_scale(),
+            display_scale: default_display_scale(),
             multi_monitor: default_monitors(),
             smartcard: false,
-            freerdp_args: String::new(),
             rdp_monitoring: true,
             advanced: false,
             experimental: false,
@@ -101,9 +90,6 @@ impl Settings {
         if !THEMES.contains(&self.theme.as_str()) {
             return Err(format!("Unknown theme: {}", self.theme));
         }
-        if !APP_SCALES.contains(&self.app_scale) {
-            return Err(format!("Application scaling has to be between {} and {} percent", APP_SCALES.start(), APP_SCALES.end()));
-        }
         if !crate::rdp_args::DISPLAY_SCALES.contains(&self.display_scale) {
             return Err("Display scaling has to be 100, 140 or 180 percent".to_string());
         }
@@ -116,7 +102,6 @@ impl Settings {
         if !self.engine.is_empty() && !crate::engine::EngineKind::ALL.iter().any(|k| k.program() == self.engine) {
             return Err(format!("Unknown container program: {}", self.engine));
         }
-        crate::rdp_args::parse_extra(&self.freerdp_args)?;
         Ok(())
     }
 }
@@ -159,6 +144,42 @@ fn write_with_mode(path: &Path, text: &str, mode: u32) -> Result<(), String> {
 /// The settings in `text`, or the defaults when it is not a valid settings file.
 fn parse(text: &str) -> Settings {
     serde_json::from_str::<Settings>(text).ok().filter(|s| s.validate().is_ok()).unwrap_or_default()
+}
+
+/// The settings an earlier version kept here and that now live in
+/// winapps.conf: the FreeRDP arguments (`RDP_FLAGS`) and the application
+/// scaling (`RDP_SCALE`). They are written to the file, then taken out of
+/// this one. When that fails they stay, and the next start tries again.
+pub(crate) fn move_legacy_to_winapps_conf(app: &AppHandle) {
+    let Ok(dir) = config_dir(app) else { return };
+    let file = dir.join("settings.json");
+    let Some(mut json) = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else {
+        return;
+    };
+    let Some(map) = json.as_object_mut() else { return };
+    if !map.contains_key("freerdp_args") && !map.contains_key("app_scale") {
+        return;
+    }
+    let arguments = map.get("freerdp_args").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let scale = map.get("app_scale").and_then(|v| v.as_u64()).map_or(100, |n| n as u32);
+    let moved = crate::winapps_conf::conf_path()
+        .ok_or_else(|| "Cannot find your home folder".to_string())
+        .and_then(|path| crate::winapps_conf::take_over(&path, &arguments, scale));
+    match moved {
+        Ok(skipped) => {
+            map.remove("freerdp_args");
+            map.remove("app_scale");
+            match serde_json::to_string_pretty(&json).map_err(|e| e.to_string()).and_then(|t| write_atomic(&file, &t)) {
+                Ok(()) => {
+                    for line in skipped {
+                        crate::applog::record(app, &format!("The FreeRDP argument \"{line}\" was not moved to winapps.conf: WinApps splits that file's values at spaces, so an argument cannot contain one"));
+                    }
+                }
+                Err(e) => crate::applog::record(app, &format!("Could not update the settings file: {e}")),
+            }
+        }
+        Err(e) => crate::applog::record(app, &format!("Could not move the FreeRDP settings to winapps.conf: {e}")),
+    }
 }
 
 /// Whether updates also come from the beta channel.
@@ -212,24 +233,17 @@ mod tests {
     }
 
     #[test]
-    fn application_scaling_is_a_percentage_freerdp_takes() {
-        for good in [100, 140, 175, 500] {
-            assert!(Settings { app_scale: good, ..Settings::default() }.validate().is_ok(), "{good}");
-        }
-        for bad in [0, 99, 501, 10_000] {
-            assert!(Settings { app_scale: bad, ..Settings::default() }.validate().is_err(), "{bad}");
-        }
-        assert_eq!(Settings::default().app_scale, 100);
-        assert_eq!(parse(r#"{"theme": "dark"}"#).app_scale, 100, "a file from before this setting");
-        assert_eq!(parse(r#"{"app_scale": 150}"#).app_scale, 150);
-        assert_eq!(parse(r#"{"app_scale": 50}"#), Settings::default(), "a value out of range is not kept");
+    fn what_moved_to_winapps_conf_is_left_out_of_the_file_and_old_values_are_ignored() {
+        let json = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(!json.contains("app_scale") && !json.contains("freerdp_args"));
+        assert_eq!(parse(r#"{"app_scale": 150, "freerdp_args": "/v:x"}"#), Settings::default(), "an earlier file still loads");
     }
 
     #[test]
     fn the_remote_settings_are_checked_and_old_files_get_defaults() {
         let d = Settings::default();
         assert_eq!((d.display_scale, d.multi_monitor.as_str(), d.smartcard, d.rdp_monitoring), (100, "none", false, true));
-        assert!(!d.advanced && !d.experimental && !d.reduce_motion && d.freerdp_args.is_empty());
+        assert!(!d.advanced && !d.experimental && !d.reduce_motion);
         assert!(d.check_updates, "on unless the person turns it off");
         assert!(parse(r#"{"theme": "dark"}"#).check_updates, "a file from before this setting");
         assert!(!parse(r#"{"check_updates": false}"#).check_updates);
@@ -244,11 +258,8 @@ mod tests {
         }
         assert!(Settings { multi_monitor: "span".into(), ..Settings::default() }.validate().is_ok());
         assert!(Settings { multi_monitor: "three".into(), ..Settings::default() }.validate().is_err());
-        assert!(Settings { freerdp_args: "/sound:rate:44100".into(), ..Settings::default() }.validate().is_ok());
-        assert!(Settings { freerdp_args: "/v:elsewhere".into(), ..Settings::default() }.validate().is_err());
-        assert_eq!(parse(r#"{"theme": "dark", "app_scale": 150}"#).display_scale, 100, "a file from before these settings");
+        assert_eq!(parse(r#"{"theme": "dark"}"#).display_scale, 100, "a file from before these settings");
         assert!(parse(r#"{"smartcard": true, "advanced": true}"#).smartcard);
-        assert_eq!(parse(r#"{"freerdp_args": "/v:x"}"#), Settings::default(), "a bad argument is not kept");
     }
 
     #[test]
@@ -269,7 +280,7 @@ mod tests {
 
     #[test]
     fn saved_file_loads_back() {
-        let s = Settings { theme: "dark".into(), app_scale: 150, ..Settings::default() };
+        let s = Settings { theme: "dark".into(), display_scale: 140, ..Settings::default() };
         assert_eq!(parse(&serde_json::to_string_pretty(&s).unwrap()), s);
     }
 

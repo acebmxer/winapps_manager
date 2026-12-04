@@ -5,14 +5,10 @@ import { cachedTheme, type Theme } from "./theme";
 
 export interface Settings {
   theme: Theme;
-  /** How large app windows are drawn, in percent. */
-  app_scale: number;
   /** How large Windows draws its whole desktop: 100, 140 or 180. */
   display_scale: number;
   multi_monitor: "none" | "multi" | "span";
   smartcard: boolean;
-  /** The user's own FreeRDP arguments, one per line. */
-  freerdp_args: string;
   rdp_monitoring: boolean;
   advanced: boolean;
   experimental: boolean;
@@ -29,11 +25,9 @@ export interface Settings {
 
 export let settings: Settings = {
   theme: cachedTheme(),
-  app_scale: 100,
   display_scale: 100,
   multi_monitor: "none",
   smartcard: false,
-  freerdp_args: "",
   rdp_monitoring: true,
   advanced: false,
   experimental: false,

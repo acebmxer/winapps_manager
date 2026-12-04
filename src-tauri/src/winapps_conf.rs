@@ -141,6 +141,19 @@ pub fn apply(text: &str, updates: &[(&str, String)]) -> Result<String, String> {
     Ok(text)
 }
 
+/// `text` without any line that sets one of `keys` (comments and every other
+/// line stay).
+fn remove_keys(text: &str, keys: &[&str]) -> String {
+    let mut text = text.to_string();
+    let found: Vec<usize> = assignments(&text).into_iter().filter(|a| keys.contains(&a.key.as_str())).map(|a| a.value_start).collect();
+    for value_start in found.into_iter().rev() {
+        let start = text[..value_start].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[value_start..].find('\n').map_or(text.len(), |i| value_start + i + 1);
+        text.replace_range(start..end, "");
+    }
+    text
+}
+
 /// The ` # comment` at the end of a value (with the space before it), or "".
 fn trailing_comment(raw: &str) -> &str {
     let (mut in_double, mut in_single, mut escaped) = (false, false, false);
@@ -190,13 +203,55 @@ pub struct WinappsConf {
     has_password: bool,
 }
 
-const SHOWN: [&str; 7] = ["RDP_USER", "RDP_IP", "RDP_PORT", "WAFLAVOR", "RDP_SCALE", "RDP_FLAGS", "FREERDP_COMMAND"];
+/// The settings that follow the Windows machine. `sync_winapps_conf` writes
+/// them; they are shown but not edited by hand.
+const MACHINE_KEYS: [&str; 4] = ["RDP_USER", "RDP_IP", "RDP_PORT", "WAFLAVOR"];
+
+/// How a value is checked before it is written to the file.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// Free text on one line.
+    Text,
+    /// FreeRDP arguments, separated by spaces (WinApps splits the value at spaces).
+    Flags,
+    /// A whole number of percent, 100 to 500.
+    Percent,
+    /// `inherit`, or a percent.
+    PercentOrInherit,
+    /// A whole number of seconds, at least this many.
+    Seconds(u32),
+    OnOff,
+    TrueFalse,
+}
+
+/// The settings of the file this app changes. An empty value takes the line out
+/// of the file, so WinApps uses its own default. The password and the machine's
+/// address are not here: see `MACHINE_KEYS` and `PASSWORD_KEY`.
+const EDITABLE: [(&str, Kind); 17] = [
+    ("RDP_DOMAIN", Kind::Text),
+    ("VM_NAME", Kind::Text),
+    ("RDP_SCALE", Kind::Percent),
+    ("RDP_DESKTOP_SCALE", Kind::PercentOrInherit),
+    ("REMOVABLE_MEDIA", Kind::Text),
+    ("RDP_FLAGS", Kind::Flags),
+    ("RDP_FLAGS_WINDOWS", Kind::Flags),
+    ("RDP_FLAGS_NON_WINDOWS", Kind::Flags),
+    ("FREERDP_COMMAND", Kind::Text),
+    ("DEBUG", Kind::TrueFalse),
+    ("AUTOPAUSE", Kind::OnOff),
+    ("AUTOPAUSE_TIME", Kind::Seconds(20)),
+    ("PORT_TIMEOUT", Kind::Seconds(1)),
+    ("RDP_TIMEOUT", Kind::Seconds(1)),
+    ("APP_SCAN_TIMEOUT", Kind::Seconds(1)),
+    ("BOOT_TIMEOUT", Kind::Seconds(1)),
+    ("HIDEF", Kind::OnOff),
+];
 
 fn describe(path: &std::path::Path, text: Option<&str>) -> WinappsConf {
     let mut values = BTreeMap::new();
     let mut has_password = false;
     if let Some(text) = text {
-        for key in SHOWN {
+        for key in MACHINE_KEYS.into_iter().chain(EDITABLE.iter().map(|(k, _)| *k)) {
             if let Some(v) = get(text, key).filter(|v| !v.is_empty()) {
                 values.insert(key.to_string(), v);
             }
@@ -219,6 +274,147 @@ pub fn get_winapps_conf() -> Result<WinappsConf, String> {
     let path = conf_path().ok_or("Cannot find your home folder")?;
     let text = read_conf(&path)?;
     Ok(describe(&path, text.as_deref()))
+}
+
+fn percent(value: &str) -> Option<u32> {
+    value.chars().all(|c| c.is_ascii_digit()).then(|| value.parse::<u32>().ok()).flatten().filter(|n| (100..=500).contains(n))
+}
+
+/// `value` as it is written to the file for `key`, or what is wrong with it.
+/// An empty value stays empty: it means "not set".
+fn check(key: &str, kind: Kind, value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    let wrong = |what: &str| Err(format!("{key}: {what}"));
+    match kind {
+        Kind::Text if value.chars().any(char::is_control) => wrong("cannot contain a line break or control character"),
+        Kind::Text => Ok(value.to_string()),
+        Kind::Flags => {
+            let words: Vec<&str> = value.split_whitespace().collect();
+            crate::rdp_args::parse_extra(&words.join("\n")).map_err(|e| format!("{key}: {e}"))?;
+            Ok(words.join(" "))
+        }
+        Kind::Percent => percent(value).map(|n| n.to_string()).map_or_else(|| wrong("a whole number from 100 to 500"), Ok),
+        Kind::PercentOrInherit if value == "inherit" => Ok(value.to_string()),
+        Kind::PercentOrInherit => {
+            percent(value).map(|n| n.to_string()).map_or_else(|| wrong("inherit, or a whole number from 100 to 500"), Ok)
+        }
+        Kind::Seconds(least) => match value.parse::<u32>() {
+            Ok(n) if value.chars().all(|c| c.is_ascii_digit()) && (least..=86_400).contains(&n) => Ok(n.to_string()),
+            _ => wrong(&format!("a whole number of seconds, {least} to 86400")),
+        },
+        Kind::OnOff if matches!(value, "on" | "off") => Ok(value.to_string()),
+        Kind::OnOff => wrong("on or off"),
+        Kind::TrueFalse if matches!(value, "true" | "false") => Ok(value.to_string()),
+        Kind::TrueFalse => wrong("true or false"),
+    }
+}
+
+/// Sets (or, for an empty value, takes out) the settings in `values` in the
+/// file at `path`. The file is created, with its folder, when it is not there.
+/// The first change to an existing file keeps a copy of the original next to
+/// it. Nothing is written when nothing differs.
+fn save_values(path: &std::path::Path, values: &BTreeMap<String, String>) -> Result<(), String> {
+    let (mut set, mut unset) = (Vec::new(), Vec::new());
+    let existing = read_conf(path)?;
+    let old = existing.clone().unwrap_or_default();
+    for (key, value) in values {
+        let (name, kind) = EDITABLE.iter().find(|(k, _)| k == key).ok_or_else(|| format!("{key} is not a setting this app changes"))?;
+        let value = check(name, *kind, value)?;
+        let now = get(&old, name);
+        if value.is_empty() {
+            if now.is_some() {
+                unset.push(*name);
+            }
+        } else if now.as_deref() != Some(value.as_str()) {
+            set.push((*name, value));
+        }
+    }
+    let new = remove_keys(&apply(&old, &set)?, &unset);
+    if new == old {
+        return Ok(());
+    }
+    let dir = path.parent().ok_or("Bad winapps.conf path")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    if let Some(text) = &existing {
+        let backup = path.with_file_name("winapps.conf.wam-backup");
+        if !backup.exists() {
+            write_private(&backup, text)?;
+        }
+    }
+    write_private(path, &new)
+}
+
+/// Changes settings of winapps.conf, creating the file when there is none, and
+/// returns the file as it is afterwards.
+#[tauri::command]
+pub fn save_winapps_conf(values: BTreeMap<String, String>) -> Result<WinappsConf, String> {
+    let path = conf_path().ok_or("Cannot find your home folder")?;
+    save_values(&path, &values)?;
+    let text = read_conf(&path)?;
+    Ok(describe(&path, text.as_deref()))
+}
+
+/// The FreeRDP arguments winapps.conf asks for a window of this app: the ones
+/// for every window (`RDP_FLAGS`) and then the ones for the whole desktop
+/// (`RDP_FLAGS_WINDOWS`) or for an app (`RDP_FLAGS_NON_WINDOWS`), as the
+/// command-line WinApps does.
+fn flags_in(text: &str, desktop: bool) -> Result<Vec<String>, String> {
+    let own = if desktop { "RDP_FLAGS_WINDOWS" } else { "RDP_FLAGS_NON_WINDOWS" };
+    let words: Vec<String> = ["RDP_FLAGS", own]
+        .iter()
+        .filter_map(|key| get(text, key))
+        .flat_map(|v| v.split_whitespace().map(String::from).collect::<Vec<_>>())
+        .collect();
+    crate::rdp_args::parse_extra(&words.join("\n")).map_err(|e| format!("{e} (it is set in winapps.conf, see Settings → Remote Desktop)"))
+}
+
+/// How large app windows are drawn, in percent: `RDP_SCALE`, which WinApps
+/// keeps between 100 and 500 and takes as 100 when it is not set.
+fn app_scale_in(text: &str) -> u32 {
+    get(text, "RDP_SCALE").and_then(|v| v.trim().parse::<u32>().ok()).map_or(100, |n| n.clamp(100, 500))
+}
+
+/// The text of winapps.conf, empty when the file is not there or cannot be read.
+fn text_or_empty() -> String {
+    conf_path().and_then(|path| read_conf(&path).ok().flatten()).unwrap_or_default()
+}
+
+/// `flags_in` for the file on this computer.
+pub fn launch_flags(desktop: bool) -> Result<Vec<String>, String> {
+    flags_in(&text_or_empty(), desktop)
+}
+
+/// `app_scale_in` for the file on this computer.
+pub fn app_scale() -> u32 {
+    app_scale_in(&text_or_empty())
+}
+
+/// Moves what an earlier version kept in its own settings file (the FreeRDP
+/// arguments, one per line, and the application scaling) into winapps.conf.
+/// Arguments with a space in them cannot be written there: they are returned.
+pub fn take_over(path: &std::path::Path, arguments: &str, scale: u32) -> Result<Vec<String>, String> {
+    let existing = read_conf(path)?.unwrap_or_default();
+    let (mut kept, mut skipped) = (Vec::new(), Vec::new());
+    for line in arguments.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if line.contains(char::is_whitespace) {
+            skipped.push(line.to_string());
+        } else {
+            kept.push(line.to_string());
+        }
+    }
+    let mut values = BTreeMap::new();
+    if !kept.is_empty() {
+        let current: Vec<String> = get(&existing, "RDP_FLAGS").unwrap_or_default().split_whitespace().map(String::from).collect();
+        values.insert("RDP_FLAGS".to_string(), crate::rdp_args::merge(current, &kept).join(" "));
+    }
+    if scale != 100 && get(&existing, "RDP_SCALE").is_none() {
+        values.insert("RDP_SCALE".to_string(), scale.to_string());
+    }
+    save_values(path, &values)?;
+    Ok(skipped)
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -501,5 +697,172 @@ mod tests {
         sync_file(&file, &again, program).unwrap();
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), SAMPLE);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("wam-conf-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn every_value_is_checked_for_its_kind() {
+        let kind = |key: &str| EDITABLE.iter().find(|(k, _)| *k == key).unwrap().1;
+        let ok = |key: &str, v: &str| check(key, kind(key), v).unwrap();
+        let bad = |key: &str, v: &str| check(key, kind(key), v).unwrap_err();
+        assert_eq!(ok("RDP_SCALE", " 140 "), "140");
+        assert_eq!(ok("RDP_SCALE", ""), "", "empty means not set");
+        for v in ["99", "501", "1.5", "-100", "abc", "+140"] {
+            assert!(bad("RDP_SCALE", v).starts_with("RDP_SCALE:"), "{v}");
+        }
+        assert_eq!(ok("RDP_DESKTOP_SCALE", "inherit"), "inherit");
+        assert_eq!(ok("RDP_DESKTOP_SCALE", "180"), "180");
+        bad("RDP_DESKTOP_SCALE", "Inherit");
+        assert_eq!(ok("AUTOPAUSE_TIME", "20"), "20");
+        bad("AUTOPAUSE_TIME", "19");
+        bad("BOOT_TIMEOUT", "0");
+        bad("BOOT_TIMEOUT", "86401");
+        bad("BOOT_TIMEOUT", "1e3");
+        assert_eq!(ok("HIDEF", "off"), "off");
+        bad("HIDEF", "true");
+        assert_eq!(ok("DEBUG", "false"), "false");
+        bad("DEBUG", "off");
+        assert_eq!(
+            ok("FREERDP_COMMAND", "flatpak run --command=xfreerdp com.freerdp.FreeRDP"),
+            "flatpak run --command=xfreerdp com.freerdp.FreeRDP"
+        );
+        bad("RDP_DOMAIN", "a\u{7}b");
+        assert_eq!(ok("RDP_FLAGS", "  /cert:tofu   /sound\t+home-drive "), "/cert:tofu /sound +home-drive");
+        bad("RDP_FLAGS", "/sound v:evil");
+        bad("RDP_FLAGS_WINDOWS", "/v:evil");
+        bad("RDP_FLAGS_NON_WINDOWS", "/p:x");
+    }
+
+    #[test]
+    fn saving_creates_the_file_and_its_folder_readable_by_the_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("create");
+        let path = dir.join("winapps").join("winapps.conf");
+        save_values(&path, &values(&[("RDP_FLAGS", "/cert:tofu +span"), ("RDP_SCALE", "140")])).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "RDP_FLAGS=\"/cert:tofu +span\"\nRDP_SCALE=\"140\"\n");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!path.with_file_name("winapps.conf.wam-backup").exists(), "there was nothing to keep");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saving_changes_only_the_named_lines_and_keeps_the_original_once() {
+        let dir = scratch("change");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("winapps.conf");
+        std::fs::write(&path, SAMPLE).unwrap();
+        save_values(&path, &values(&[("RDP_FLAGS", "/cert:tofu /sound")])).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SAMPLE.replace("\"/cert:tofu /sound +home-drive\"", "\"/cert:tofu /sound\""));
+        save_values(&path, &values(&[("RDP_SCALE", "180")])).unwrap();
+        let backup = std::fs::read_to_string(path.with_file_name("winapps.conf.wam-backup")).unwrap();
+        assert_eq!(backup, SAMPLE, "the copy is the file as it was before the first change");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_empty_value_takes_the_setting_out_and_a_missing_one_is_left_alone() {
+        let dir = scratch("unset");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("winapps.conf");
+        std::fs::write(&path, "# keep\nRDP_FLAGS=\"/sound\"\nRDP_FLAGS=\"/cert:tofu\" # twice\nRDP_USER=\"u\"\n").unwrap();
+        save_values(&path, &values(&[("RDP_FLAGS", ""), ("BOOT_TIMEOUT", "")])).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# keep\nRDP_USER=\"u\"\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saving_what_is_already_there_writes_nothing() {
+        let dir = scratch("same");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("winapps.conf");
+        std::fs::write(&path, SAMPLE).unwrap();
+        save_values(&path, &values(&[("RDP_SCALE", "100"), ("RDP_FLAGS", "/cert:tofu /sound +home-drive"), ("HIDEF", "")])).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SAMPLE, "not even re-quoted");
+        assert!(!path.with_file_name("winapps.conf.wam-backup").exists());
+        let missing = dir.join("none").join("winapps.conf");
+        save_values(&missing, &values(&[("RDP_FLAGS", "")])).unwrap();
+        assert!(!missing.exists(), "no file is made to hold nothing");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_saved_when_one_value_is_wrong_or_the_key_is_not_editable() {
+        let dir = scratch("refuse");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("winapps.conf");
+        std::fs::write(&path, SAMPLE).unwrap();
+        assert!(save_values(&path, &values(&[("RDP_SCALE", "180"), ("BOOT_TIMEOUT", "soon")])).is_err());
+        for key in ["RDP_PASS", "RDP_USER", "RDP_PORT", "RDP_ASKPASS", "PATH"] {
+            assert!(save_values(&path, &values(&[(key, "x")])).is_err(), "{key}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SAMPLE);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_flags_of_a_window_are_the_common_ones_then_those_of_its_kind() {
+        let text = "RDP_FLAGS=\"/cert:tofu /sound\"\nRDP_FLAGS_WINDOWS=\"+span /monitors:1,0\"\nRDP_FLAGS_NON_WINDOWS=\"/network:lan\"\n";
+        assert_eq!(flags_in(text, true).unwrap(), ["/cert:tofu", "/sound", "+span", "/monitors:1,0"]);
+        assert_eq!(flags_in(text, false).unwrap(), ["/cert:tofu", "/sound", "/network:lan"]);
+        assert!(flags_in("", true).unwrap().is_empty());
+        let err = flags_in("RDP_FLAGS=\"/v:evil\"\n", false).unwrap_err();
+        assert!(err.contains("cannot be changed here") && err.contains("winapps.conf"), "{err}");
+    }
+
+    #[test]
+    fn app_scaling_is_rdp_scale_kept_between_100_and_500() {
+        assert_eq!(app_scale_in(""), 100);
+        assert_eq!(app_scale_in("RDP_SCALE=\"140\"\n"), 140);
+        assert_eq!(app_scale_in("RDP_SCALE=\"50\"\n"), 100);
+        assert_eq!(app_scale_in("RDP_SCALE=\"900\"\n"), 500);
+        assert_eq!(app_scale_in("RDP_SCALE=\"big\"\n"), 100);
+    }
+
+    #[test]
+    fn what_an_earlier_version_kept_is_moved_into_the_file() {
+        let dir = scratch("legacy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("winapps.conf");
+        std::fs::write(&path, SAMPLE).unwrap();
+        let skipped = take_over(&path, "/sound:rate:44100\n\n-home-drive\n/title:My Windows\n", 150).unwrap();
+        assert_eq!(skipped, ["/title:My Windows"]);
+        assert_eq!(get(&std::fs::read_to_string(&path).unwrap(), "RDP_FLAGS").as_deref(), Some("/cert:tofu /sound:rate:44100 -home-drive"));
+        assert_eq!(
+            get(&std::fs::read_to_string(&path).unwrap(), "RDP_SCALE").as_deref(),
+            Some("100"),
+            "a scale the file already has stays"
+        );
+        let fresh = dir.join("fresh.conf");
+        assert!(take_over(&fresh, "", 150).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "RDP_SCALE=\"150\"\n");
+        let nothing = dir.join("nothing.conf");
+        take_over(&nothing, "", 100).unwrap();
+        assert!(!nothing.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn removing_keys_drops_every_line_that_sets_them_and_nothing_else() {
+        assert_eq!(remove_keys("A=1\n# A=2\nexport A=3\nB=4\nA=\"5\"", &["A"]), "# A=2\nB=4\n");
+        assert_eq!(remove_keys("B=4\n", &["A"]), "B=4\n");
+    }
+
+    #[test]
+    fn every_editable_setting_is_described_when_set() {
+        let text = "RDP_FLAGS_WINDOWS=\"+span\"\nHIDEF=\"off\"\nRDP_USER=\"u\"\n";
+        let d = describe(std::path::Path::new("/x/winapps.conf"), Some(text));
+        assert_eq!(d.values.get("RDP_FLAGS_WINDOWS").map(String::as_str), Some("+span"));
+        assert_eq!(d.values.get("HIDEF").map(String::as_str), Some("off"));
+        assert_eq!(d.values.get("RDP_USER").map(String::as_str), Some("u"));
     }
 }

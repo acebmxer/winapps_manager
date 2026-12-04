@@ -7,6 +7,7 @@ import { openLogs, startLogsPage } from "./logs";
 import { openSetup } from "./setup";
 import { renderWinapps } from "./winapps";
 import { loadSettings, onSettings, saveSettings, settings, type Settings } from "./prefs";
+import { confValue, flagsToLines, linesToFlags, loadConf, onConf, saveConf } from "./conf";
 import { openDevices, startDevicesPage } from "./devices";
 import { renderMachineSettings } from "./machine_settings";
 import { renderMaintenance } from "./maintenance";
@@ -27,6 +28,7 @@ const onShow: Record<string, () => void> = {
   "tab-setup": () => void openSetup(),
   "tab-devices": () => void openDevices(),
   "tab-settings": () => {
+    void reloadFile();
     void renderMachineSettings();
     void renderWinapps();
     void renderMaintenance();
@@ -118,12 +120,35 @@ function showSettings() {
   }
 }
 
-// Application scaling: the sizes people usually want, and the saved one when it is another.
+// ---- The settings that live in winapps.conf ----------------------------------
+
+/** Saves settings of winapps.conf and shows what went wrong. Returns whether they were saved. */
+async function saveFile(values: Record<string, string>): Promise<boolean> {
+  const problem = await saveConf(values);
+  settingsError.textContent = problem ?? "";
+  settingsError.hidden = problem === null;
+  return problem === null;
+}
+
+/** Reads winapps.conf again, in case it was changed outside this app, and shows what went wrong. */
+async function reloadFile() {
+  const problem = await loadConf();
+  settingsError.textContent = problem ?? "";
+  settingsError.hidden = problem === null;
+}
+
+// Application scaling (RDP_SCALE): the sizes people usually want, and the one in the file when it is another.
 const APP_SCALES = [100, 125, 140, 150, 175, 180, 200, 250, 300, 400, 500];
 const appScaleSelect = $<HTMLSelectElement>("app-scale");
 
+function appScale(): number {
+  const n = Number(confValue("RDP_SCALE"));
+  return Number.isInteger(n) && n >= 100 && n <= 500 ? n : 100;
+}
+
 function fillAppScale() {
-  const sizes = APP_SCALES.includes(settings.app_scale) ? APP_SCALES : [...APP_SCALES, settings.app_scale].sort((a, b) => a - b);
+  const current = appScale();
+  const sizes = APP_SCALES.includes(current) ? APP_SCALES : [...APP_SCALES, current].sort((a, b) => a - b);
   appScaleSelect.replaceChildren(
     ...sizes.map((size) => {
       const option = document.createElement("option");
@@ -132,13 +157,41 @@ function fillAppScale() {
       return option;
     }),
   );
-  appScaleSelect.value = String(settings.app_scale);
+  appScaleSelect.value = String(current);
 }
 
 appScaleSelect.addEventListener("change", async () => {
-  await save({ app_scale: Number(appScaleSelect.value) });
+  // 100% is what WinApps uses when the line is missing, so the line is taken out instead of written.
+  await saveFile({ RDP_SCALE: appScaleSelect.value === "100" ? "" : appScaleSelect.value });
   // A refused change leaves the saved size showing.
-  appScaleSelect.value = String(settings.app_scale);
+  fillAppScale();
+});
+
+// FreeRDP arguments (RDP_FLAGS and its two variants): one per line here, separated by spaces in the file.
+const flagBoxes = Array.from(document.querySelectorAll<HTMLTextAreaElement>("[data-conf]"));
+
+function showFlags() {
+  for (const box of flagBoxes) box.value = flagsToLines(confValue(box.dataset.conf!));
+}
+
+for (const box of flagBoxes) {
+  box.addEventListener("change", async () => {
+    let value: string;
+    try {
+      value = linesToFlags(box.value);
+    } catch (e) {
+      settingsError.textContent = (e as Error).message;
+      settingsError.hidden = false;
+      return;
+    }
+    await saveFile({ [box.dataset.conf!]: value });
+    showFlags();
+  });
+}
+
+onConf(() => {
+  fillAppScale();
+  showFlags();
 });
 
 // Groups on the left: clicking one scrolls its rows into view.
@@ -182,6 +235,7 @@ async function start() {
   await loadMachines();
   themeSelect.value = settings.theme;
   applyTheme(settings.theme);
+  await reloadFile();
   fillAppScale();
   showSettings();
   // A failed check at start-up stays quiet: having no network is normal.

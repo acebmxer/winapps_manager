@@ -268,6 +268,7 @@ export const api = {
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (on: boolean) => invoke<void>("set_autostart", { on }),
   winappsConf: () => invoke<WinappsConf>("get_winapps_conf"),
+  saveWinappsConf: (values: Record<string, string>) => invoke<WinappsConf>("save_winapps_conf", { values }),
   previewWinappsSync: (machine = picked) => invoke<Change[]>("preview_winapps_sync", { machine }),
   machineRemove: (deleteData: boolean, machine = picked) => invoke<void>("machine_remove", { machine, deleteData }),
   guestUpdate: () => invoke<GuestUpdateResult>("guest_update", { machine: picked }),

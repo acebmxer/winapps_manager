@@ -53,7 +53,7 @@ size.*
 > smart cards through and (as an experimental feature) hands USB devices to
 > Windows; Settings changes the CPU and memory, starts the machine when you
 > sign in, sets display scaling, monitors and your own FreeRDP options, and
-> shows your `winapps.conf`; Apps lists the programs in Windows' Start menu and its
+> shows and edits your `winapps.conf` (creating it when there is none); Apps lists the programs in Windows' Start menu and its
 > Store apps, lets you add your own, and opens each in its own window (Settings
 > sets how large those windows are); Settings also removes the machine,
 > shows the version and looks for a newer one. The small program inside
@@ -81,7 +81,10 @@ with its own look:
 - Share a Linux folder with Windows, pass USB devices and smart cards through,
   scale the display, use several monitors, and add your own FreeRDP options.
 - Keep `winapps.conf` in step so the command-line WinApps keeps working (it
-  reads one machine, so Settings points it at the machine you pick).
+  reads one machine, so Settings points it at the machine you pick). Every
+  setting of that file can be changed in Settings, the file is created when
+  there is none, and the app follows what the file says (the FreeRDP
+  arguments and the app scaling are the same settings for both).
 - Look for a newer version of itself on GitHub and install it (the files are
   checked against the release's signature first), and keep the small program
   inside Windows up to date.

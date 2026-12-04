@@ -227,7 +227,8 @@ pub async fn open_desktop(app: AppHandle, machine: String) -> Result<(), String>
         let app = app.clone();
         move || {
             let launcher = checks::find_freerdp()?;
-            let text = rdp_args::apply(&desktop_arguments(&cfg, &password_for(&app, &cfg)?)?, &settings, true)?;
+            let flags = winapps_conf::launch_flags(true)?;
+            let text = rdp_args::apply(&desktop_arguments(&cfg, &password_for(&app, &cfg)?)?, &settings, &flags, true);
             spawn_freerdp(&launcher, &text, move |end| applog::record(&app, &end))
         }
     })

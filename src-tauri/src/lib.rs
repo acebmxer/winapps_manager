@@ -61,6 +61,7 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 window_state::restore(&window);
             }
+            settings::move_legacy_to_winapps_conf(app.handle());
             if autostart::requested() {
                 autostart::run(app.handle());
             }
@@ -126,6 +127,7 @@ pub fn run() {
             autostart::get_autostart,
             autostart::set_autostart,
             winapps_conf::get_winapps_conf,
+            winapps_conf::save_winapps_conf,
             winapps_conf::preview_winapps_sync,
             winapps_conf::sync_winapps_conf,
         ])

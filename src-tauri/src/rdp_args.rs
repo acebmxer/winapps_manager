@@ -1,5 +1,7 @@
 //! The FreeRDP arguments the user chooses in Settings (display scale, monitors,
-//! smart cards, their own lines), added to what the app already sends.
+//! smart cards) and the ones in winapps.conf (`RDP_FLAGS` and its two
+//! variants, see `winapps_conf::launch_flags`), added to what the app already
+//! sends.
 //!
 //! FreeRDP reads one argument per line from its standard input. An argument is
 //! known by its name: `/sound`, `/sound:rate:44100` and `-sound` are all
@@ -137,12 +139,12 @@ fn chosen(settings: &Settings, desktop: bool) -> Vec<String> {
 }
 
 /// `text` (FreeRDP's arguments, one per line) with the settings' arguments
-/// added and the user's own lines applied last.
-pub fn apply(text: &str, settings: &Settings, desktop: bool) -> Result<String, String> {
+/// added and the user's own `flags` (from winapps.conf, already checked)
+/// applied last.
+pub fn apply(text: &str, settings: &Settings, flags: &[String], desktop: bool) -> String {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     lines.extend(chosen(settings, desktop));
-    let extra = parse_extra(&settings.freerdp_args)?;
-    Ok(merge(lines, &extra).join("\n") + "\n")
+    merge(lines, flags).join("\n") + "\n"
 }
 
 #[cfg(test)]
@@ -201,8 +203,8 @@ mod tests {
 
     #[test]
     fn nothing_is_added_by_default() {
-        assert_eq!(apply("/v:1\n+clipboard\n", &Settings::default(), true).unwrap(), "/v:1\n+clipboard\n");
-        assert_eq!(apply("/v:1\n", &Settings::default(), false).unwrap(), "/v:1\n");
+        assert_eq!(apply("/v:1\n+clipboard\n", &Settings::default(), &[], true), "/v:1\n+clipboard\n");
+        assert_eq!(apply("/v:1\n", &Settings::default(), &[], false), "/v:1\n");
     }
 
     #[test]
@@ -211,31 +213,23 @@ mod tests {
             s.display_scale = 140;
             s.multi_monitor = "multi".into();
         });
-        assert_eq!(apply("/v:1\n", &s, true).unwrap(), "/v:1\n/scale:140\n/multimon\n");
-        assert_eq!(apply("/v:1\n", &s, false).unwrap(), "/v:1\n");
+        assert_eq!(apply("/v:1\n", &s, &[], true), "/v:1\n/scale:140\n/multimon\n");
+        assert_eq!(apply("/v:1\n", &s, &[], false), "/v:1\n");
         let span = with(|s| s.multi_monitor = "span".into());
-        assert_eq!(apply("/v:1\n", &span, true).unwrap(), "/v:1\n/span\n");
+        assert_eq!(apply("/v:1\n", &span, &[], true), "/v:1\n/span\n");
     }
 
     #[test]
     fn smart_cards_are_passed_through_for_desktop_and_apps() {
         let s = with(|s| s.smartcard = true);
-        assert_eq!(apply("/v:1\n", &s, true).unwrap(), "/v:1\n/smartcard\n");
-        assert_eq!(apply("/v:1\n", &s, false).unwrap(), "/v:1\n/smartcard\n");
+        assert_eq!(apply("/v:1\n", &s, &[], true), "/v:1\n/smartcard\n");
+        assert_eq!(apply("/v:1\n", &s, &[], false), "/v:1\n/smartcard\n");
     }
 
     #[test]
     fn the_users_lines_come_last_and_win() {
-        let s = with(|s| {
-            s.display_scale = 180;
-            s.freerdp_args = "/scale:140\n/sound:sys:alsa\n".into();
-        });
-        assert_eq!(apply("/v:1\n/sound\n", &s, true).unwrap(), "/v:1\n/sound:sys:alsa\n/scale:140\n");
-    }
-
-    #[test]
-    fn a_bad_line_stops_the_window_from_opening() {
-        let s = with(|s| s.freerdp_args = "/v:elsewhere".into());
-        assert!(apply("/v:1\n", &s, true).is_err());
+        let s = with(|s| s.display_scale = 180);
+        let flags = ["/scale:140", "/sound:sys:alsa"].map(String::from);
+        assert_eq!(apply("/v:1\n/sound\n", &s, &flags, true), "/v:1\n/sound:sys:alsa\n/scale:140\n");
     }
 }

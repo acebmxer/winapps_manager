@@ -1,6 +1,6 @@
 [package]
 name = "winapps-manager"
-version = "0.0.0"
+version = "0.1.0"
 description = "Run Windows applications on Linux in their own windows"
 edition = "2021"
 license = "MIT"

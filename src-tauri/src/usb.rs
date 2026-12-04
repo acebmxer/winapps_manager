@@ -2,13 +2,15 @@
 //! plugging them in and out of the running machine.
 //!
 //! The machine is a QEMU inside the container. Its control channel (QMP) is
-//! reachable only from inside, so commands go through `podman exec` and `nc`.
+//! reachable only from inside, so commands go through `exec` (Podman or Docker) and `nc`.
 //! A device is added by vendor and product ID, not by bus address: QEMU then
 //! keeps it for Windows when it is unplugged and plugged back in.
 //!
-//! The device's file under /dev/bus/usb has to be writable by the user, or QEMU
-//! cannot open it. Most distributions only allow that for some devices, so a
-//! device that is not writable says so and offers the one-line udev rule.
+//! With Podman (which runs as the user) and rootless Docker, the device's file
+//! under /dev/bus/usb has to be writable by the user, or QEMU cannot open it.
+//! Most distributions only allow that for some devices, so a device that is not
+//! writable says so and offers the one-line udev rule. Docker running as root
+//! opens any device, so nothing is asked of the user there.
 
 use std::path::Path;
 use std::time::Duration;
@@ -17,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
+use crate::engine::{self, Engine};
 use crate::machine::{self, MachineConfig, CONTAINER, QMP_PORT_IN_CONTAINER};
-use crate::podman::{self, Podman};
 use crate::{applog, live};
 
 /// The most devices the app keeps for Windows.
@@ -147,7 +149,7 @@ fn parse_device_id(id: &str) -> Option<(u16, u16)> {
 // ---- QEMU's control channel ----------------------------------------------------
 
 /// Sends `commands` to the machine's QMP and returns one reply per command.
-fn qmp(podman: &Podman, commands: &[Value]) -> Result<Vec<Value>, String> {
+fn qmp(engine: &Engine, commands: &[Value]) -> Result<Vec<Value>, String> {
     let mut input = String::from("{\"execute\":\"qmp_capabilities\"}\n");
     for c in commands {
         input.push_str(&c.to_string());
@@ -155,7 +157,7 @@ fn qmp(podman: &Podman, commands: &[Value]) -> Result<Vec<Value>, String> {
     }
     // `cat` ends when the input does; the pause lets QEMU answer before nc closes.
     let script = format!("{{ cat; sleep 1; }} | nc -w 3 127.0.0.1 {QMP_PORT_IN_CONTAINER}");
-    let out = podman.run_with_input(&["exec", "-i", CONTAINER, "bash", "-c", &script], &input)?;
+    let out = engine.run_with_input(&["exec", "-i", CONTAINER, "bash", "-c", &script], &input)?;
     if !out.status.success() && out.stdout.is_empty() {
         let why = String::from_utf8_lossy(&out.stderr);
         return Err(if why.contains("no such container") || why.contains("is not running") {
@@ -187,8 +189,8 @@ fn error_text(reply: &Value) -> Option<String> {
 }
 
 /// The devices plugged into the machine right now.
-fn attached(podman: &Podman) -> Result<Vec<(u16, u16)>, String> {
-    let replies = qmp(podman, &[json!({"execute": "qom-list", "arguments": {"path": "/machine/peripheral"}})])?;
+fn attached(engine: &Engine) -> Result<Vec<(u16, u16)>, String> {
+    let replies = qmp(engine, &[json!({"execute": "qom-list", "arguments": {"path": "/machine/peripheral"}})])?;
     if let Some(e) = error_text(&replies[0]) {
         return Err(e);
     }
@@ -198,10 +200,10 @@ fn attached(podman: &Podman) -> Result<Vec<(u16, u16)>, String> {
         .unwrap_or_default())
 }
 
-fn plug_in(podman: &Podman, vendor_id: u16, product_id: u16) -> Result<(), String> {
+fn plug_in(engine: &Engine, vendor_id: u16, product_id: u16) -> Result<(), String> {
     let id = device_id(vendor_id, product_id);
     let replies = qmp(
-        podman,
+        engine,
         &[json!({"execute": "device_add", "arguments": {"driver": "usb-host", "vendorid": vendor_id, "productid": product_id, "id": id}})],
     )?;
     match error_text(&replies[0]) {
@@ -214,16 +216,16 @@ fn plug_in(podman: &Podman, vendor_id: u16, product_id: u16) -> Result<(), Strin
     }
 }
 
-fn unplug(podman: &Podman, vendor_id: u16, product_id: u16) -> Result<(), String> {
-    let replies = qmp(podman, &[json!({"execute": "device_del", "arguments": {"id": device_id(vendor_id, product_id)}})])?;
+fn unplug(engine: &Engine, vendor_id: u16, product_id: u16) -> Result<(), String> {
+    let replies = qmp(engine, &[json!({"execute": "device_del", "arguments": {"id": device_id(vendor_id, product_id)}})])?;
     match error_text(&replies[0]) {
         None => Ok(()),
         Some(e) => Err(format!("Could not take the device away from Windows: {e}")),
     }
 }
 
-fn machine_runs(podman: &Podman) -> bool {
-    matches!(podman::status(podman).state, "running" | "paused")
+fn machine_runs(engine: &Engine) -> bool {
+    matches!(engine::status(engine).state, "running" | "paused")
 }
 
 // ---- What the Devices page shows and does ---------------------------------------
@@ -269,10 +271,19 @@ fn host_now() -> Vec<HostUsb> {
 pub async fn usb_list(app: AppHandle) -> Result<UsbView, String> {
     let cfg = live::saved(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let podman = Podman::new();
-        let running = cfg.usb_passthrough && machine_runs(&podman);
-        let attached = if running { attached(&podman).unwrap_or_default() } else { Vec::new() };
-        let devices = if cfg.usb_passthrough { rows(&host_now(), &cfg.usb_devices, &attached) } else { Vec::new() };
+        let engine = Engine::new(cfg.engine);
+        let running = cfg.usb_passthrough && machine_runs(&engine);
+        let attached = if running { attached(&engine).unwrap_or_default() } else { Vec::new() };
+        let devices = if cfg.usb_passthrough {
+            let mut host = host_now();
+            // Docker running as root opens any device file, so none needs a udev rule.
+            if engine.is_rootful_docker() {
+                host.iter_mut().for_each(|d| d.writable = true);
+            }
+            rows(&host, &cfg.usb_devices, &attached)
+        } else {
+            Vec::new()
+        };
         UsbView { enabled: cfg.usb_passthrough, running, devices, rule_file: RULE_FILE }
     })
     .await
@@ -305,13 +316,13 @@ pub async fn usb_set(app: AppHandle, vendor_id: u16, product_id: u16, name: Stri
             let name: String = name.chars().filter(|c| !c.is_control()).take(120).collect();
             let pick = UsbPick { vendor_id, product_id, name };
             let list = with_pick(&cfg.usb_devices, &pick, on)?;
-            let podman = Podman::new();
-            if machine_runs(&podman) {
-                let already = attached(&podman)?.contains(&(vendor_id, product_id));
+            let engine = Engine::new(cfg.engine);
+            if machine_runs(&engine) {
+                let already = attached(&engine)?.contains(&(vendor_id, product_id));
                 if on && !already {
-                    plug_in(&podman, vendor_id, product_id)?;
+                    plug_in(&engine, vendor_id, product_id)?;
                 } else if !on && already {
-                    unplug(&podman, vendor_id, product_id)?;
+                    unplug(&engine, vendor_id, product_id)?;
                 }
             }
             machine::store(&app, &MachineConfig { usb_devices: list, ..cfg })
@@ -336,12 +347,12 @@ pub fn attach_saved(app: &AppHandle) {
     if !cfg.usb_passthrough || cfg.usb_devices.is_empty() {
         return;
     }
-    let podman = Podman::new();
+    let engine = Engine::new(cfg.engine);
     for _ in 0..30 {
-        match attached(&podman) {
+        match attached(&engine) {
             Ok(have) => {
                 for d in cfg.usb_devices.iter().filter(|d| !have.contains(&(d.vendor_id, d.product_id))) {
-                    if let Err(e) = plug_in(&podman, d.vendor_id, d.product_id) {
+                    if let Err(e) = plug_in(&engine, d.vendor_id, d.product_id) {
                         applog::record(app, &format!("Could not give {} to Windows: {e}", d.name));
                     }
                 }
@@ -356,6 +367,7 @@ pub fn attach_saved(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::EngineKind;
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("wam-usb-{name}-{}", std::process::id()));
@@ -463,22 +475,22 @@ mod tests {
         assert!(replies("", 1).is_err());
     }
 
-    /// A stand-in for `podman` that answers `exec ... bash -c ... nc` with `reply`
+    /// A stand-in for the container program that answers `exec ... bash -c ... nc` with `reply`
     /// and writes what it was sent to `<dir>/sent`.
-    fn fake_podman(dir: &Path, reply: &str, code: i32) -> Podman {
+    fn fake_podman(dir: &Path, reply: &str, code: i32) -> Engine {
         let program = dir.join("podman");
         crate::test_support::write_script(
             &program,
             &format!("cat > {d}/sent\ncat <<'EOF'\n{reply}\nEOF\nexit {code}\n", d = dir.display()),
         );
-        Podman::with_program(program)
+        Engine::with_program(EngineKind::Podman, program)
     }
 
     #[test]
     fn a_device_is_added_by_its_ids() {
         let dir = temp_dir("add");
-        let podman = fake_podman(&dir, "{\"QMP\": {}}\n{\"return\": {}}\n{\"return\": {}}", 0);
-        plug_in(&podman, 0x1050, 0x0407).unwrap();
+        let engine = fake_podman(&dir, "{\"QMP\": {}}\n{\"return\": {}}\n{\"return\": {}}", 0);
+        plug_in(&engine, 0x1050, 0x0407).unwrap();
         let sent = std::fs::read_to_string(dir.join("sent")).unwrap();
         let lines: Vec<&str> = sent.lines().collect();
         assert_eq!(lines[0], r#"{"execute":"qmp_capabilities"}"#);
@@ -491,12 +503,12 @@ mod tests {
     #[test]
     fn a_device_that_cannot_be_opened_points_to_the_permission() {
         let dir = temp_dir("open");
-        let podman = fake_podman(
+        let engine = fake_podman(
             &dir,
             "{\"QMP\": {}}\n{\"return\": {}}\n{\"error\": {\"class\": \"GenericError\", \"desc\": \"failed to open host usb device 1:2\"}}",
             0,
         );
-        let e = plug_in(&podman, 1, 2).unwrap_err();
+        let e = plug_in(&engine, 1, 2).unwrap_err();
         assert!(e.contains("permission") && e.contains("Allow access"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -504,22 +516,22 @@ mod tests {
     #[test]
     fn other_qemu_errors_are_passed_on() {
         let dir = temp_dir("other");
-        let podman =
+        let engine =
             fake_podman(&dir, "{\"QMP\": {}}\n{\"return\": {}}\n{\"error\": {\"class\": \"GenericError\", \"desc\": \"Duplicate ID\"}}", 0);
-        assert_eq!(plug_in(&podman, 1, 2).unwrap_err(), "Could not hand the device to Windows: Duplicate ID");
-        assert_eq!(unplug(&podman, 1, 2).unwrap_err(), "Could not take the device away from Windows: Duplicate ID");
+        assert_eq!(plug_in(&engine, 1, 2).unwrap_err(), "Could not hand the device to Windows: Duplicate ID");
+        assert_eq!(unplug(&engine, 1, 2).unwrap_err(), "Could not take the device away from Windows: Duplicate ID");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn the_attached_devices_are_listed_from_the_machine() {
         let dir = temp_dir("list");
-        let podman = fake_podman(
+        let engine = fake_podman(
             &dir,
             "{\"QMP\": {}}\n{\"return\": {}}\n{\"return\": [{\"name\": \"wamusb-1050-0407\", \"type\": \"x\"}, {\"name\": \"usb-tablet\", \"type\": \"x\"}]}",
             0,
         );
-        assert_eq!(attached(&podman).unwrap(), [(0x1050, 0x0407)]);
+        assert_eq!(attached(&engine).unwrap(), [(0x1050, 0x0407)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -528,7 +540,7 @@ mod tests {
         let dir = temp_dir("down");
         let program = dir.join("podman");
         crate::test_support::write_script(&program, "cat >/dev/null\necho 'Error: no such container winapps-manager' >&2\nexit 125\n");
-        let e = attached(&Podman::with_program(program)).unwrap_err();
+        let e = attached(&Engine::with_program(EngineKind::Podman, program)).unwrap_err();
         assert_eq!(e, "The Windows machine is not running");
         std::fs::remove_dir_all(&dir).unwrap();
     }

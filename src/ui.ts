@@ -1,5 +1,5 @@
 // Small helpers for building the page's rows. Text is always set as text, never
-// as HTML, because it can come from files and from Podman's own messages.
+// as HTML, because it can come from files and from the container program's own messages.
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);

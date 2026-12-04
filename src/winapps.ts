@@ -20,7 +20,7 @@ function describeChange(c: Change): string {
 
 /** The row that offers to bring winapps.conf in step with this app's machine, and the box that asks first. */
 async function syncRows(conf: WinappsConf): Promise<HTMLElement[]> {
-  const r = row("Keep in step with this machine", "Writes the machine's user, address, port and back end (podman) into the file");
+  const r = row("Keep in step with this machine", "Writes the machine's user, address, port and back end (Podman or Docker) into the file");
   const button = el("button", "btn", "Update…");
   button.type = "button";
   const output = el("div", "confirm");

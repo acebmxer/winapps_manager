@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::checks::{self, Launcher};
+use crate::engine::Engine;
 use crate::guest::{self, Metrics, WindowsInfo};
 use crate::machine::{self, MachineConfig};
-use crate::podman::Podman;
 use crate::{applog, rdp_args, secret, winapps_conf};
 
 /// The machine whose settings are saved, or why there is none.
@@ -21,7 +21,7 @@ pub(crate) fn saved(app: &AppHandle) -> Result<MachineConfig, String> {
 
 #[derive(Debug, Serialize)]
 pub struct MachineInfo {
-    /// Podman's version, e.g. "6.2.1".
+    /// The version of Podman or Docker, e.g. "6.2.1".
     runtime: Option<String>,
     /// The guest service's version; none when it does not answer.
     guest_version: Option<String>,
@@ -42,7 +42,7 @@ struct VersionBody {
 pub async fn machine_info(app: AppHandle) -> Result<MachineInfo, String> {
     let cfg = saved(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let runtime = Podman::new().version();
+        let runtime = Engine::new(cfg.engine).version();
         let guest_version = guest::json::<VersionBody>(cfg.guest_port, &cfg.guest_token, "/version").ok().flatten().map(|v| v.version);
         let windows = guest::json::<WindowsInfo>(cfg.guest_port, &cfg.guest_token, "/windows").ok().flatten();
         let guest_current = crate::guest_update::is_current(&app, &cfg);
@@ -88,9 +88,9 @@ pub async fn machine_live(app: AppHandle) -> Result<Live, String> {
 
 /// The last lines the container printed (Windows setup and boot messages).
 #[tauri::command]
-pub async fn container_log(lines: Option<usize>) -> Result<String, String> {
+pub async fn container_log(app: AppHandle, lines: Option<usize>) -> Result<String, String> {
     let n = lines.unwrap_or(400).clamp(1, 5000);
-    tauri::async_runtime::spawn_blocking(move || Podman::new().logs_tail(n)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || Engine::for_app(&app).logs_tail(n)).await.map_err(|e| e.to_string())
 }
 
 /// Sets Windows' clock to this computer's time. A Windows machine that was

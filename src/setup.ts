@@ -1,13 +1,15 @@
 // Setup page: the wizard that sets up the Windows machine, and what the page
 // shows once Windows is installed or while it is being installed.
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, errorText, type Check, type InstallStatus, type MachineConfig, type SetupOptions } from "./api";
-import { editionName, loadOptions } from "./options";
+import { api, errorText, type Check, type EngineId, type InstalledEngine, type InstallStatus, type MachineConfig, type SetupOptions } from "./api";
+import { editionName, engineName, loadOptions } from "./options";
 import { el } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 interface Draft {
+  /** The program that runs the container: none until one is picked (or the only one found is taken). */
+  engine: EngineId | null;
   installDir: string;
   edition: string;
   language: string;
@@ -27,6 +29,8 @@ let draft: Draft;
 let base: MachineConfig;
 let options: SetupOptions;
 let checks: Check[] = [];
+/** The container programs found on this computer by the last check. */
+let engines: InstalledEngine[] = [];
 let checking = false;
 let current = 0;
 let reached = 0;
@@ -109,6 +113,7 @@ function stepProblem(i: number): string | null {
     case 0:
       if (checking) return "Checking…";
       if (checks.length === 0) return "The checks have not run yet.";
+      if (draft.engine === null && engines.length > 0) return "Choose the program that runs Windows.";
       return checks.some((c) => c.status === "fail") ? "Fix the failed checks, then check again." : null;
     case 1: {
       const disk = checks.find((c) => c.id === "disk");
@@ -139,6 +144,7 @@ function stepProblem(i: number): string | null {
 function toConfig(): MachineConfig {
   return {
     ...base,
+    engine: draft.engine ?? base.engine,
     edition: draft.edition,
     language: draft.language,
     username: draft.username.trim(),
@@ -168,7 +174,10 @@ async function runChecks() {
   checking = true;
   render();
   try {
-    checks = await api.runChecks(draft.installDir || null);
+    engines = await api.containerEngines().catch(() => []);
+    // A program that was picked and is gone now stays picked: its check says so.
+    if (draft.engine === null && engines.length === 1) draft.engine = engines[0].id;
+    checks = await api.runChecks(draft.installDir || null, draft.engine);
   } catch (e) {
     checks = [{ id: "run", title: "Checks", status: "fail", detail: `The checks could not run: ${errorText(e)}`, help: "" }];
   }
@@ -176,9 +185,32 @@ async function runChecks() {
   render();
 }
 
+/** Podman or Docker: only the ones this computer has are offered. */
+function engineChoice(): HTMLElement {
+  const box = el("div");
+  box.append(el("h2", "", "Container program"), el("p", "muted", "The program that runs the Windows container. It is chosen once, when Windows is set up."));
+  for (const e of engines) {
+    const label = el("label", "choice");
+    const radio = el("input");
+    radio.type = "radio";
+    radio.name = "engine";
+    radio.checked = draft.engine === e.id;
+    radio.addEventListener("change", () => {
+      draft.engine = e.id;
+      void runChecks();
+    });
+    label.append(radio, `${e.name} ${e.version}`);
+    box.append(label);
+  }
+  const missing = options.engines.filter(([id]) => !engines.some((e) => e.id === id)).map(([, name]) => name);
+  if (missing.length > 0) box.append(el("p", "muted", `${missing.join(" and ")} ${missing.length === 1 ? "was" : "were"} not found on this computer, so ${missing.length === 1 ? "it is" : "they are"} not offered.`));
+  return box;
+}
+
 function stepCheck(): HTMLElement {
   const box = el("div");
-  box.append(el("h1", "", "Check this computer"), el("p", "lead", "Windows runs in a Podman container on this computer. These checks show whether it can."));
+  box.append(el("h1", "", "Check this computer"), el("p", "lead", "Windows runs in a container on this computer. These checks show whether it can."));
+  if (engines.length > 0) box.append(engineChoice());
   const list = el("div", "card rows");
   list.setAttribute("aria-live", "polite");
   list.append(...checks.map(checkRow));
@@ -198,7 +230,7 @@ function stepWhere(): HTMLElement {
     } catch (e) {
       folderProblem = errorText(e);
     }
-    checks = await api.runChecks(draft.installDir || null).catch(() => checks);
+    checks = await api.runChecks(draft.installDir || null, draft.engine).catch(() => checks);
     status.textContent = checks.find((c) => c.id === "disk")?.detail ?? "";
     renderSummary();
     showProblem(true);
@@ -326,6 +358,7 @@ function stepSharing(): HTMLElement {
 
 function reviewRows(): [string, string][] {
   return [
+    ["Container program", draft.engine ? engineName(draft.engine) : "—"],
     ["Windows", `${editionName(draft.edition)}, ${draft.language}`],
     ...(draft.iso ? ([["ISO file", draft.iso]] as [string, string][]) : []),
     ["User name", draft.username],
@@ -393,6 +426,7 @@ function renderSummary() {
   box.replaceChildren(el("h2", "", "Your Windows machine"));
   const dl = el("dl");
   const rows: [string, string][] = [
+    ["Container", draft.engine ? engineName(draft.engine) : "—"],
     ["Edition", editionName(draft.edition)],
     ["Language", draft.language],
     ["User", draft.username || "—"],
@@ -537,7 +571,7 @@ async function showInstalled(config: MachineConfig) {
   const box = el("div", "wide");
   box.append(
     el("h1", "", "Windows is set up"),
-    el("p", "lead", `${editionName(config.edition)} runs in the Podman container "winapps-manager". Start, stop and watch it on the Machine page.`),
+    el("p", "lead", `${editionName(config.edition)} runs in the ${engineName(config.engine)} container "winapps-manager". Start, stop and watch it on the Machine page.`),
     button("Go to the Machine page", "btn primary", () => $("tab-machine").click()),
   );
   root.append(box);
@@ -549,6 +583,7 @@ async function showWizard() {
   base = await api.defaultMachineConfig();
   if (!draft) {
     draft = {
+      engine: null,
       installDir: base.install_dir,
       edition: "11",
       language: "English",

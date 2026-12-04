@@ -45,7 +45,8 @@ size.*
 > **Status: early development, no release yet.** The app window opens with
 > its pages (Apps, Machine, Devices, Settings, Setup, Logs) and follows your
 > desktop's light or dark theme and accent colour. The Setup page checks your
-> computer and walks you through installing Windows in a Podman container;
+> computer and walks you through installing Windows in a Podman or Docker
+> container;
 > the Machine page starts, stops and pauses it, shows how it is doing and
 > opens its desktop; Logs shows what happened; Devices shares a folder, passes
 > smart cards through and (as an experimental feature) hands USB devices to
@@ -66,7 +67,8 @@ The goal is everything [WinBoat](https://github.com/TibixDev/winboat) can do,
 with its own look:
 
 - Install Windows (10 or 11, your own ISO, or a different language) in a
-  Podman container, choosing the CPU cores, RAM, disk size and user name.
+  Podman or Docker container (you pick which when Windows is set up), choosing
+  the CPU cores, RAM, disk size and user name.
 - Start, stop, restart, pause and remove the Windows machine, and start it
   with your computer.
 - Show every Windows app (including Store apps), launch them as normal Linux
@@ -81,7 +83,7 @@ with its own look:
 
 ## Requirements
 
-Linux with KVM enabled, Podman, and FreeRDP 3 with sound support. To keep the
+Linux with KVM enabled, Podman or Docker, and FreeRDP 3 with sound support. To keep the
 Windows password in your desktop's keyring (KWallet or GNOME Keyring) instead
 of in `winapps.conf`, install `secret-tool` (Fedora: `libsecret`;
 Debian/Ubuntu: `libsecret-tools`). Used
@@ -89,12 +91,18 @@ day to day on KDE Plasma on Fedora. The packages install and start on Ubuntu
 24.04, Fedora, openSUSE Tumbleweed and Arch (tested in containers, without a
 real desktop); other desktops (GNOME, XFCE and the rest) are meant to work.
 
-| Distro | Podman | FreeRDP 3 | Keyring tool |
-|---|---|---|---|
-| Fedora | `podman` | `freerdp` | `libsecret` |
-| Debian / Ubuntu 24.04 and newer | `podman` | `freerdp3-x11` | `libsecret-tools` |
-| Arch | `podman` | `freerdp` | `libsecret` |
-| openSUSE | `podman` | `freerdp` | `secret-tool` |
+| Distro | Podman | Docker | FreeRDP 3 | Keyring tool |
+|---|---|---|---|---|
+| Fedora | `podman` | `moby-engine` | `freerdp` | `libsecret` |
+| Debian / Ubuntu 24.04 and newer | `podman` | `docker.io` | `freerdp3-x11` | `libsecret-tools` |
+| Arch | `podman` | `docker` | `freerdp` | `libsecret` |
+| openSUSE | `podman` | `docker` | `freerdp` | `secret-tool` |
+
+Only one of Podman and Docker is needed. The Setup page offers the ones it
+finds and the choice is kept with the machine. Podman runs as your own user.
+Docker needs its service running (`sudo systemctl enable --now docker`) and
+your user in the `docker` group (`sudo usermod -aG docker $USER`, then log out
+and back in).
 
 Ubuntu 22.04 has no FreeRDP 3 package; use the Flatpak `com.freerdp.FreeRDP`.
 
@@ -164,7 +172,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 The `.deb` and `.rpm` pull in WebKitGTK and GTK through the package manager.
 The AppImage carries WebKitGTK itself but, like any AppImage, uses the
 desktop's own GTK, fonts and graphics libraries. There is no Flatpak: its
-sandbox would block Podman, KVM and USB devices.
+sandbox would block Podman, Docker, KVM and USB devices.
 
 When the version in `src-tauri/tauri.conf.json` changes on `main`, the Release
 workflow builds all three on Ubuntu 22.04, tests each in clean Ubuntu,

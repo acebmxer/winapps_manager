@@ -8,8 +8,8 @@ use std::path::Path;
 use serde::Deserialize;
 use tauri::AppHandle;
 
+use crate::engine::{self, Engine};
 use crate::machine::{self, MachineConfig};
-use crate::podman::{self, Podman};
 use crate::{applog, live};
 
 #[derive(Debug, Deserialize)]
@@ -47,24 +47,24 @@ fn differs(a: &MachineConfig, b: &MachineConfig) -> bool {
 /// Stops the machine if it runs, makes the container again as `new`, and starts
 /// it again if it was running. When the new container cannot be made, the old
 /// one is made again so the machine is not lost. Returns whether it was running.
-fn rebuild(podman: &Podman, old: &MachineConfig, new: &MachineConfig, password: &str) -> Result<bool, String> {
-    let state = podman::status(podman).state;
+fn rebuild(engine: &Engine, old: &MachineConfig, new: &MachineConfig, password: &str) -> Result<bool, String> {
+    let state = engine::status(engine).state;
     if state == "none" {
         return Err("There is no Windows machine yet".to_string());
     }
     let was_running = matches!(state, "running" | "paused");
     if state == "paused" {
-        podman::act(podman, "unpause")?;
+        engine::act(engine, "unpause")?;
     }
     if was_running {
-        podman::act(podman, "stop")?;
+        engine::act(engine, "stop")?;
     }
-    podman::remove(podman)?;
-    if let Err(e) = podman::create(podman, new, password, None) {
-        return Err(match podman::create(podman, old, password, None) {
+    engine::remove(engine)?;
+    if let Err(e) = engine::create(engine, new, password, None) {
+        return Err(match engine::create(engine, old, password, None) {
             Ok(()) => {
                 if was_running {
-                    let _ = podman::act(podman, "start");
+                    let _ = engine::act(engine, "start");
                 }
                 format!("{e}. The machine was put back as it was")
             }
@@ -72,7 +72,7 @@ fn rebuild(podman: &Podman, old: &MachineConfig, new: &MachineConfig, password: 
         });
     }
     if was_running {
-        podman::act(podman, "start")?;
+        engine::act(engine, "start")?;
     }
     Ok(was_running)
 }
@@ -112,7 +112,7 @@ pub async fn machine_change(app: AppHandle, change: MachineChange) -> Result<(),
                 return Ok(());
             }
             let password = live::password_for(&old)?;
-            let was_running = rebuild(&Podman::new(), &old, &new, &password)?;
+            let was_running = rebuild(&Engine::new(old.engine), &old, &new, &password)?;
             machine::store(&app, &new)?;
             if was_running {
                 crate::usb::attach_saved(&app);
@@ -185,7 +185,7 @@ mod tests {
 
     /// A `podman` that keeps the container's state in `<dir>/state`, logs its calls
     /// to `<dir>/calls`, and refuses `create` when the arguments hold `refuse`.
-    fn fake_podman(dir: &Path, state: &str, refuse: &str) -> Podman {
+    fn fake_podman(dir: &Path, state: &str, refuse: &str) -> Engine {
         std::fs::write(dir.join("state"), state).unwrap();
         let d = dir.display();
         let body = format!(
@@ -206,7 +206,7 @@ exit 0
         );
         let program = dir.join("podman");
         crate::test_support::write_script(&program, &body);
-        Podman::with_program(program)
+        Engine::with_program(crate::engine::EngineKind::Podman, program)
     }
 
     fn calls(dir: &Path) -> Vec<String> {
@@ -216,9 +216,9 @@ exit 0
     #[test]
     fn a_running_machine_is_stopped_made_again_and_started() {
         let dir = temp_dir("rebuild");
-        let podman = fake_podman(&dir, "running", "NEVER-MATCHES");
+        let engine = fake_podman(&dir, "running", "NEVER-MATCHES");
         let new = changed(&old_in(&dir), &change(2, 8)).unwrap();
-        assert!(rebuild(&podman, &old_in(&dir), &new, "pw").unwrap());
+        assert!(rebuild(&engine, &old_in(&dir), &new, "pw").unwrap());
         let verbs: Vec<String> =
             calls(&dir).into_iter().filter(|c| !c.starts_with("container")).map(|c| c.split(' ').next().unwrap().to_string()).collect();
         assert_eq!(verbs, ["stop", "rm", "create", "start"]);
@@ -231,8 +231,8 @@ exit 0
     #[test]
     fn a_machine_that_was_off_stays_off() {
         let dir = temp_dir("off");
-        let podman = fake_podman(&dir, "exited", "NEVER-MATCHES");
-        assert!(!rebuild(&podman, &old_in(&dir), &changed(&old_in(&dir), &change(2, 8)).unwrap(), "pw").unwrap());
+        let engine = fake_podman(&dir, "exited", "NEVER-MATCHES");
+        assert!(!rebuild(&engine, &old_in(&dir), &changed(&old_in(&dir), &change(2, 8)).unwrap(), "pw").unwrap());
         assert!(!calls(&dir).iter().any(|c| c.starts_with("start") || c.starts_with("stop")));
         assert_eq!(std::fs::read_to_string(dir.join("state")).unwrap().trim(), "created");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -241,8 +241,8 @@ exit 0
     #[test]
     fn a_paused_machine_is_resumed_before_it_is_stopped() {
         let dir = temp_dir("paused");
-        let podman = fake_podman(&dir, "paused", "NEVER-MATCHES");
-        rebuild(&podman, &old_in(&dir), &changed(&old_in(&dir), &change(2, 8)).unwrap(), "pw").unwrap();
+        let engine = fake_podman(&dir, "paused", "NEVER-MATCHES");
+        rebuild(&engine, &old_in(&dir), &changed(&old_in(&dir), &change(2, 8)).unwrap(), "pw").unwrap();
         let verbs: Vec<String> =
             calls(&dir).into_iter().filter(|c| !c.starts_with("container")).map(|c| c.split(' ').next().unwrap().to_string()).collect();
         assert_eq!(verbs, ["unpause", "stop", "rm", "create", "start"]);
@@ -252,8 +252,8 @@ exit 0
     #[test]
     fn when_the_new_machine_cannot_be_made_the_old_one_comes_back() {
         let dir = temp_dir("refused");
-        let podman = fake_podman(&dir, "running", "RAM_SIZE=8G");
-        let e = rebuild(&podman, &old_in(&dir), &changed(&old_in(&dir), &change(2, 8)).unwrap(), "pw").unwrap_err();
+        let engine = fake_podman(&dir, "running", "RAM_SIZE=8G");
+        let e = rebuild(&engine, &old_in(&dir), &changed(&old_in(&dir), &change(2, 8)).unwrap(), "pw").unwrap_err();
         assert!(e.contains("no such device") && e.contains("put back as it was"), "{e}");
         let creates: Vec<String> = calls(&dir).into_iter().filter(|c| c.starts_with("create")).collect();
         assert_eq!(creates.len(), 2);
@@ -265,8 +265,8 @@ exit 0
     #[test]
     fn no_machine_means_nothing_to_change() {
         let dir = temp_dir("none");
-        let podman = fake_podman(&dir, "none", "NEVER-MATCHES");
-        assert_eq!(rebuild(&podman, &old_in(&dir), &old_in(&dir), "pw").unwrap_err(), "There is no Windows machine yet");
+        let engine = fake_podman(&dir, "none", "NEVER-MATCHES");
+        assert_eq!(rebuild(&engine, &old_in(&dir), &old_in(&dir), "pw").unwrap_err(), "There is no Windows machine yet");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

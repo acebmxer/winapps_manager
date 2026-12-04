@@ -1,7 +1,7 @@
 // What the Rust side (src-tauri) returns, and one place that calls it.
 import { invoke } from "@tauri-apps/api/core";
 
-export type MachineState = "none" | "created" | "running" | "paused" | "stopped" | "failed" | "busy" | "foreign" | "no-podman";
+export type MachineState = "none" | "created" | "running" | "paused" | "stopped" | "failed" | "busy" | "foreign" | "no-engine";
 
 export interface MachineStatus {
   state: MachineState;
@@ -9,7 +9,18 @@ export interface MachineStatus {
   detail: string;
 }
 
+/** The program that runs the Windows machine's container. */
+export type EngineId = "podman" | "docker";
+
+/** A container program found on this computer. */
+export interface InstalledEngine {
+  id: EngineId;
+  name: string;
+  version: string;
+}
+
 export interface MachineConfig {
+  engine: EngineId;
   edition: string;
   language: string;
   username: string;
@@ -52,6 +63,7 @@ export interface SetupOptions {
   editions: [id: string, name: string][];
   languages: string[];
   custom_edition: string;
+  engines: [id: EngineId, name: string][];
   home: string | null;
 }
 
@@ -202,7 +214,8 @@ export const api = {
   setupOptions: () => invoke<SetupOptions>("setup_options"),
   validateMachineConfig: (config: MachineConfig) => invoke<void>("validate_machine_config", { config }),
   machineAction: (action: MachineAction) => invoke<void>(`machine_${action}`),
-  runChecks: (installDir: string | null) => invoke<Check[]>("run_checks", { installDir }),
+  runChecks: (installDir: string | null, engine: EngineId | null) => invoke<Check[]>("run_checks", { installDir, engine }),
+  containerEngines: () => invoke<InstalledEngine[]>("container_engines"),
   checkInstallDir: (dir: string) => invoke<void>("check_install_dir", { dir }),
   installStart: (config: MachineConfig, password: string, iso: string | null) => invoke<void>("install_start", { config, password, iso }),
   installStatus: () => invoke<InstallStatus>("install_status"),

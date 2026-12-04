@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager};
 
-use crate::podman::{self, Podman};
+use crate::engine::{self, Engine};
 use crate::{applog, secret, usb};
 
 /// The argument the autostart entry gives the app.
@@ -93,9 +93,9 @@ pub fn run(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let podman = Podman::new();
-        match podman::status(&podman).state {
-            "created" | "stopped" | "failed" => match podman::act(&podman, "start") {
+        let engine = Engine::for_app(&app);
+        match engine::status(&engine).state {
+            "created" | "stopped" | "failed" => match engine::act(&engine, "start") {
                 Ok(()) => {
                     applog::record(&app, "Machine: started at sign-in");
                     usb::attach_saved(&app);
@@ -103,7 +103,7 @@ pub fn run(app: &AppHandle) {
                 Err(e) => applog::record(&app, &format!("Machine: could not start at sign-in: {e}")),
             },
             "paused" => {
-                let _ = podman::act(&podman, "unpause");
+                let _ = engine::act(&engine, "unpause");
             }
             _ => {}
         }

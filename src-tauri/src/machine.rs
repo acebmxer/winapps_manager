@@ -1,11 +1,12 @@
-//! The Windows machine's settings, and how they turn into the Podman container.
+//! The Windows machine's settings, and how they turn into the container.
 //!
 //! The machine runs the `dockur/windows` image (Windows in QEMU with KVM) in
-//! one rootless Podman container. Its settings are kept in `machine.json` in
-//! the app config directory; the container is created from them with
-//! `podman create` (see `podman.rs`). The Windows password is not part of the
-//! settings: it is handed to Podman through the environment when the container
-//! is created, so it is not on a command line and not in `machine.json`.
+//! one container, made by Podman or Docker (the person picks when it is set
+//! up). Its settings are kept in `machine.json` in the app config directory;
+//! the container is created from them with `create` (see `engine.rs`). The
+//! Windows password is not part of the settings: it is handed to the program
+//! through the environment when the container is created, so it is not on a
+//! command line and not in `machine.json`.
 
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
+use crate::engine::EngineKind;
 use crate::settings::{config_dir, write_private};
 
 /// The image, pinned so a new upstream version never changes a machine that
@@ -91,7 +93,7 @@ pub const LANGUAGES: [&str; 38] = [
 pub const GUEST_PORT_IN_WINDOWS: u16 = 7148;
 
 /// Where QEMU's control channel (QMP) listens inside the container. It is not
-/// published: only `podman exec` reaches it. Used to plug USB devices in and out.
+/// published: only `exec` into the container reaches it. Used to plug USB devices in and out.
 pub const QMP_PORT_IN_CONTAINER: u16 = 7101;
 
 /// First port tried for the machine. WinBoat reserves 47270-47374, so this
@@ -101,6 +103,10 @@ const PORT_TRIES: u16 = 200;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineConfig {
+    /// The program that runs the container, chosen when the machine is made.
+    /// A machine file from before the choice existed is a Podman machine.
+    #[serde(default)]
+    pub engine: EngineKind,
     /// A value from `EDITIONS`.
     pub edition: String,
     /// The language name the image expects, e.g. "English".
@@ -143,6 +149,7 @@ impl MachineConfig {
     pub fn default_for(install_dir: &str) -> Self {
         let threads = std::thread::available_parallelism().map_or(2, |n| n.get() as u32);
         MachineConfig {
+            engine: EngineKind::default(),
             edition: "11".into(),
             language: "English".into(),
             username: default_username(),
@@ -213,9 +220,10 @@ impl MachineConfig {
         Ok(())
     }
 
-    /// The arguments for `podman create` (everything after `create`). The
-    /// password is `-e PASSWORD` with no value: Podman reads it from its own
-    /// environment, so it never appears in a command line.
+    /// The arguments for `podman create` or `docker create` (everything after
+    /// `create`; both take them the same way). The password is `-e PASSWORD`
+    /// with no value: the program reads it from its own environment, so it
+    /// never appears in a command line.
     /// `iso` is a Windows ISO the user brought (edition `custom`); it is
     /// mounted read-only for the install only.
     pub fn create_args(&self, iso: Option<&Path>) -> Vec<String> {
@@ -411,6 +419,8 @@ pub struct SetupOptions {
     editions: Vec<(&'static str, &'static str)>,
     languages: Vec<&'static str>,
     custom_edition: &'static str,
+    /// `(id, name)` of each program that can run the machine, Podman and Docker.
+    engines: Vec<(&'static str, &'static str)>,
     /// The user's home folder, offered for sharing with Windows.
     home: Option<String>,
 }
@@ -422,6 +432,7 @@ pub fn setup_options() -> SetupOptions {
         editions: EDITION_NAMES.to_vec(),
         languages: LANGUAGES.to_vec(),
         custom_edition: CUSTOM_EDITION,
+        engines: EngineKind::ALL.iter().map(|k| (k.program(), k.name())).collect(),
         home: std::env::var("HOME").ok().filter(|h| Path::new(h).is_absolute()),
     }
 }
@@ -450,6 +461,7 @@ mod tests {
 
     fn cfg() -> MachineConfig {
         MachineConfig {
+            engine: EngineKind::Podman,
             edition: "11".into(),
             language: "English".into(),
             username: "nick".into(),
@@ -486,6 +498,23 @@ mod tests {
         assert_eq!(ok.validate(), Ok(()));
         let many = MachineConfig { usb_devices: (0..17).map(pick).collect(), ..cfg() };
         assert!(many.validate().is_err());
+    }
+
+    #[test]
+    fn a_machine_file_from_before_the_choice_is_a_podman_machine() {
+        let mut v = serde_json::to_value(cfg()).unwrap();
+        v.as_object_mut().unwrap().remove("engine");
+        let back: MachineConfig = serde_json::from_value(v).unwrap();
+        assert_eq!(back.engine, EngineKind::Podman);
+        let docker: MachineConfig =
+            serde_json::from_value(serde_json::to_value(MachineConfig { engine: EngineKind::Docker, ..cfg() }).unwrap()).unwrap();
+        assert_eq!(docker.engine, EngineKind::Docker);
+        assert_eq!(serde_json::to_value(EngineKind::Docker).unwrap(), "docker");
+    }
+
+    #[test]
+    fn the_container_arguments_are_the_same_for_podman_and_docker() {
+        assert_eq!(cfg().create_args(None), MachineConfig { engine: EngineKind::Docker, ..cfg() }.create_args(None));
     }
 
     #[test]

@@ -16,8 +16,8 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
+use crate::engine::{self, Engine};
 use crate::machine::{self, MachineConfig, CUSTOM_EDITION, IMAGE};
-use crate::podman::{self, Podman};
 use crate::{guest, oem, secret, winapps_conf};
 
 /// The longest the install waits for the guest service to answer: Windows
@@ -53,7 +53,7 @@ pub struct InstallStatus {
     pub done: bool,
     pub error: Option<String>,
     pub steps: Vec<Step>,
-    /// The latest lines of what Podman and Windows printed.
+    /// The latest lines of what the container program and Windows printed.
     pub log: Vec<String>,
     /// Where the machine's screen can be watched in a browser, once it runs.
     pub browser_url: Option<String>,
@@ -147,7 +147,7 @@ impl Plan {
 
 /// The parts of the outside world the install needs, so tests can stand in.
 pub trait World {
-    fn podman(&self) -> &Podman;
+    fn engine(&self) -> &Engine;
     fn guest_exe(&self) -> Result<PathBuf, String>;
     fn guest_healthy(&self, port: u16, token: &str) -> bool;
     /// Saves the settings, the password and winapps.conf.
@@ -171,7 +171,7 @@ fn fail(step: &str, message: impl Into<String>) -> String {
 /// The whole install. Returns the error that stopped it, if any.
 pub fn run(world: &dyn World, plan: &Plan) -> Result<(), String> {
     plan.validate()?;
-    let podman = world.podman();
+    let engine = world.engine();
     let mut config = plan.config.clone();
     config.guest_token = oem::new_token()?;
     config.keyring = false;
@@ -179,10 +179,10 @@ pub fn run(world: &dyn World, plan: &Plan) -> Result<(), String> {
 
     // 1. The image.
     set_step("pull", StepState::Running, "");
-    if podman.image_exists(IMAGE) {
+    if engine.image_exists(IMAGE) {
         set_step("pull", StepState::Skipped, "Already downloaded");
     } else {
-        podman.pull(IMAGE, &mut |line| log_line(line)).map_err(|e| fail("pull", e))?;
+        engine.pull(IMAGE, &mut |line| log_line(line)).map_err(|e| fail("pull", e))?;
         set_step("pull", StepState::Done, "");
     }
     if cancelled() {
@@ -198,12 +198,12 @@ pub fn run(world: &dyn World, plan: &Plan) -> Result<(), String> {
 
     // 3. The container.
     set_step("create", StepState::Running, "");
-    podman::create(podman, &config, &plan.password, plan.iso.as_deref()).map_err(|e| fail("create", e))?;
+    engine::create(engine, &config, &plan.password, plan.iso.as_deref()).map_err(|e| fail("create", e))?;
     set_step("create", StepState::Done, "");
 
     // 4. Start.
     set_step("start", StepState::Running, "");
-    podman::act(podman, "start").map_err(|e| fail("start", e))?;
+    engine::act(engine, "start").map_err(|e| fail("start", e))?;
     with_status(|s| s.browser_url = Some(machine::browser_url(config.web_port)));
     set_step("start", StepState::Done, "");
 
@@ -242,8 +242,8 @@ fn wait_for_guest(world: &dyn World, config: &MachineConfig) -> Result<(), Strin
         if world.guest_healthy(config.guest_port, &config.guest_token) {
             return Ok(());
         }
-        let status = podman::status(world.podman());
-        let log = world.podman().logs_tail(40);
+        let status = engine::status(world.engine());
+        let log = world.engine().logs_tail(40);
         with_status(|s| s.log = log.lines().map(str::to_string).collect());
         if !matches!(status.state, "running" | "created" | "busy") {
             let tail: Vec<&str> = log.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
@@ -264,11 +264,11 @@ fn wait_for_guest(world: &dyn World, config: &MachineConfig) -> Result<(), Strin
 /// Stops the machine, removes the container and makes it again without the ISO
 /// file mounted (the Windows disk in the install folder stays), then starts it.
 fn remount_without_iso(world: &dyn World, config: &MachineConfig, password: &str) -> Result<(), String> {
-    let podman = world.podman();
-    podman::act(podman, "stop")?;
-    podman::remove(podman)?;
-    podman::create(podman, config, password, None)?;
-    podman::act(podman, "start")?;
+    let engine = world.engine();
+    engine::act(engine, "stop")?;
+    engine::remove(engine)?;
+    engine::create(engine, config, password, None)?;
+    engine::act(engine, "start")?;
     wait_for_guest(world, config)
 }
 
@@ -276,12 +276,12 @@ fn remount_without_iso(world: &dyn World, config: &MachineConfig, password: &str
 
 struct Real {
     app: AppHandle,
-    podman: Podman,
+    engine: Engine,
 }
 
 impl World for Real {
-    fn podman(&self) -> &Podman {
-        &self.podman
+    fn engine(&self) -> &Engine {
+        &self.engine
     }
 
     fn guest_exe(&self) -> Result<PathBuf, String> {
@@ -358,7 +358,7 @@ pub fn install_start(app: AppHandle, config: MachineConfig, password: String, is
     }
     CANCEL.store(false, Ordering::SeqCst);
     std::thread::spawn(move || {
-        let world = Real { app, podman: Podman::new() };
+        let world = Real { app, engine: Engine::new(plan.config.engine) };
         let result = run(&world, &plan);
         match &result {
             Ok(()) => crate::applog::record(&world.app, "Install finished: Windows is ready"),
@@ -367,7 +367,7 @@ pub fn install_start(app: AppHandle, config: MachineConfig, password: String, is
         if let Err(e) = &result {
             if cancelled() {
                 // Cancelled: take away the container this install made.
-                let _ = podman::remove(&world.podman);
+                let _ = engine::remove(&world.engine);
             } else {
                 log_line(e);
             }
@@ -507,7 +507,7 @@ mod tests {
     /// and answers `container exists`, `inspect`, `logs` from queues.
     struct Fake {
         dir: PathBuf,
-        podman: Podman,
+        engine: Engine,
         health: RefCell<VecDeque<bool>>,
         kept: RefCell<Vec<String>>,
     }
@@ -535,8 +535,12 @@ mod tests {
             );
             let path = dir.join("podman");
             crate::test_support::write_script(&path, &script);
-            let f =
-                Fake { podman: Podman::with_program(&path), dir, health: RefCell::new(VecDeque::new()), kept: RefCell::new(Vec::new()) };
+            let f = Fake {
+                engine: Engine::with_program(crate::engine::EngineKind::Podman, &path),
+                dir,
+                health: RefCell::new(VecDeque::new()),
+                kept: RefCell::new(Vec::new()),
+            };
             std::fs::write(f.dir.join("inspect"), r#"[{"Config":{"Labels":{"io.github.acebmxer.winapps-manager":"1"}},"State":{"Status":"running","ExitCode":0,"Error":""}}]"#).unwrap();
             std::fs::write(f.dir.join("log"), "❯ Windows started successfully\n").unwrap();
             f
@@ -548,8 +552,8 @@ mod tests {
     }
 
     impl World for Fake {
-        fn podman(&self) -> &Podman {
-            &self.podman
+        fn engine(&self) -> &Engine {
+            &self.engine
         }
         fn guest_exe(&self) -> Result<PathBuf, String> {
             let exe = self.dir.join("guest.exe");

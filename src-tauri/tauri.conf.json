@@ -34,7 +34,7 @@
     },
     "category": "Utility",
     "shortDescription": "Run Windows applications on Linux in their own windows",
-    "longDescription": "Sets up a Windows machine in a Podman container, finds the apps installed in it, and opens them in their own windows next to your Linux apps. Works with WinApps setups: it reads and writes the same winapps.conf.",
+    "longDescription": "Sets up a Windows machine in a Podman or Docker container, finds the apps installed in it, and opens them in their own windows next to your Linux apps. Works with WinApps setups: it reads and writes the same winapps.conf.",
     "publisher": "acebmxer",
     "homepage": "https://github.com/acebmxer/winapps_manager",
     "license": "MIT",

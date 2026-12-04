@@ -1,8 +1,8 @@
 // The Windows machine: the state chip and power button in the top bar, and the
-// Machine page. The state comes from Podman every few seconds.
+// Machine page. The state comes from the container program (Podman or Docker) every few seconds.
 import { api, errorText, type MachineAction, type MachineConfig, type MachineState, type MachineStatus } from "./api";
 import { lineChart } from "./chart";
-import { editionName, loadOptions } from "./options";
+import { editionName, engineName, loadOptions } from "./options";
 import { getEvents, getHistory, getInfo, getLive, HISTORY_SLOTS, noteState, startLive, syncClock } from "./live";
 import { updateGuest } from "./guest_update";
 import { button, el, row } from "./ui";
@@ -18,7 +18,7 @@ const STATE_TEXT: Record<MachineState, string> = {
   failed: "Stopped with an error",
   busy: "Working…",
   foreign: "Name in use",
-  "no-podman": "Podman missing",
+  "no-engine": "Container program missing",
 };
 
 // Dot colour: green (default) running, amber waiting, red wrong, grey off.
@@ -31,7 +31,7 @@ const STATE_DOT: Record<MachineState, string> = {
   failed: "bad",
   busy: "warn",
   foreign: "bad",
-  "no-podman": "bad",
+  "no-engine": "bad",
 };
 
 const WORKING_TEXT: Record<MachineAction, string> = {
@@ -113,11 +113,12 @@ function renderBar() {
 function renderEmpty() {
   let title = "No Windows machine yet";
   let text = "Once Windows is set up, you start, stop and watch it from here.";
-  if (status.state === "no-podman") {
-    title = "Podman is not installed";
-    text = "WinApps-Manager runs Windows in a Podman container. The Setup page shows how to install it.";
+  const program = config ? engineName(config.engine) : "Podman";
+  if (status.state === "no-engine") {
+    title = `${program} is not installed`;
+    text = `This Windows machine runs in a ${program} container, so ${program} has to be installed to start it.`;
   } else if (status.state === "foreign" || (status.state === "failed" && status.exit_code === null)) {
-    title = status.state === "foreign" ? "The machine's name is taken" : "Podman did not answer";
+    title = status.state === "foreign" ? "The machine's name is taken" : `${program} did not answer`;
     text = status.detail;
   }
   $("machine-empty-title").textContent = title;
@@ -161,7 +162,8 @@ function renderNow() {
   const running = status.state === "running";
   const windows = info?.windows ? `${info.windows.product} ${info.windows.version}, build ${info.windows.build}` : config ? editionName(config.edition) : "Unknown";
   box.append(row("Windows", undefined, windows));
-  box.append(row("Container runtime", undefined, info?.runtime ? `Podman ${info.runtime}` : "Podman"));
+  const program = config ? engineName(config.engine) : "Podman";
+  box.append(row("Container runtime", undefined, info?.runtime ? `${program} ${info.runtime}` : program));
   if (!running) {
     box.append(row("WinApps service", "Reports how the machine is doing", status.state === "paused" ? "Paused" : "Not running"));
     return;
@@ -249,7 +251,7 @@ function renderPage() {
   if (status.state === "failed") {
     sub.textContent = `Windows stopped with code ${status.exit_code}. ${status.detail}`.trim();
   } else {
-    sub.textContent = config ? `${editionName(config.edition)} in the Podman container "winapps-manager"` : "";
+    sub.textContent = config ? `${editionName(config.edition)} in the ${engineName(config.engine)} container "winapps-manager"` : "";
   }
 
   const idle = !working;

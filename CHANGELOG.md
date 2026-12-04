@@ -23,6 +23,13 @@ release is cut.
 
 ### Added
 
+- Setup page: choose Podman or Docker to run the Windows machine. Only the
+  programs found on this computer are offered, and the choice is kept with the
+  machine: creating, starting, stopping, pausing, removing, the logs, USB
+  devices and deleting the Windows disk all go through that program, and
+  `WAFLAVOR` in `winapps.conf` follows it (`podman` or `docker`). The check
+  for Docker says when the service is not running or the user is not in the
+  `docker` group. A machine made before this stays a Podman machine. Fixes #6.
 - Settings → Maintenance: remove the Windows machine. The machine's
   name is typed to confirm, and the Windows disk is deleted too only when its
   box is ticked (it is kept otherwise). Favourites, custom apps, `winapps.conf`
@@ -122,14 +129,14 @@ release is cut.
   command that fetches it, so no password sits in a file. Without a keyring the
   password goes in `winapps.conf` (readable by the current user only), and the Setup page
   says so.
-- Setup page: checks that this computer can run Windows (Podman, hardware
+- Setup page: checks that this computer can run Windows (Podman or Docker, hardware
   virtualization, the network device, FreeRDP 3 with sound, memory, processor,
   and 32 GB of free disk space), and says what to do about each one that fails
   (with the install command for Fedora, Debian/Ubuntu, Arch and openSUSE).
 - Machine page and power button: the status shows whether the Windows machine
   is running, paused, stopped or stopped with an error, and it can be started,
-  stopped, restarted, paused and resumed. The machine is a rootless Podman
-  container that listens on 127.0.0.1 only; the app never touches a container
+  stopped, restarted, paused and resumed. The machine is a container (Podman,
+  rootless, or Docker) that listens on 127.0.0.1 only; the app never touches a container
   it did not create.
 - Settings → WinApps: shows what `~/.config/winapps/winapps.conf` holds (never
   the password) and, once a machine exists, updates its user, address, port and

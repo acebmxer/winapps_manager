@@ -37,7 +37,7 @@ assignees: ''
 | Distro & version | <!-- e.g. Fedora 45, Ubuntu 24.04, Arch 2026-10 --> |
 | Desktop | <!-- e.g. KDE Plasma 6, GNOME 49 --> |
 | Session | <!-- Wayland or X11 --> |
-| Podman version | <!-- `podman --version` --> |
+| Podman or Docker version | <!-- `podman --version` or `docker --version`, whichever runs Windows --> |
 | FreeRDP version | <!-- `xfreerdp --version` --> |
 | Windows version in the machine | <!-- e.g. Windows 11 Pro, or "not installed yet" --> |
 | Part of the app | <!-- e.g. Setup, Apps, Machine, USB devices, Settings, Logs --> |
@@ -45,8 +45,9 @@ assignees: ''
 ## Does the same happen outside the app?
 
 <!-- If you can, start the same app by hand with FreeRDP, or start the
-     container with `podman`. Did it work there? This tells us whether the
-     problem is in the app or in Podman / FreeRDP / Windows. -->
+     container with `podman` or `docker`. Did it work there? This tells us
+     whether the problem is in the app or in Podman / Docker / FreeRDP /
+     Windows. -->
 
 - [ ] Same problem without the app
 - [ ] Works without the app, fails only in the app

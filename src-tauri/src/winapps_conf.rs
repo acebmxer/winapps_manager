@@ -171,7 +171,7 @@ fn machine_entries(cfg: &MachineConfig, program: &std::path::Path) -> Vec<(&'sta
         ("RDP_USER", cfg.username.clone()),
         ("RDP_IP", "127.0.0.1".to_string()),
         ("RDP_PORT", cfg.rdp_port.to_string()),
-        ("WAFLAVOR", "podman".to_string()),
+        ("WAFLAVOR", cfg.engine.program().to_string()),
     ];
     if cfg.keyring {
         entries.push(("RDP_ASKPASS", crate::secret::askpass_command(program, &cfg.username)));
@@ -411,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn machine_entries_name_the_podman_back_end() {
+    fn machine_entries_name_the_back_end_the_machine_uses() {
         let cfg = MachineConfig {
             username: "me".into(),
             rdp_port: 47400,
@@ -420,6 +420,8 @@ mod tests {
         };
         let e = machine_entries(&cfg, std::path::Path::new("/usr/bin/winapps-manager"));
         assert!(e.contains(&("WAFLAVOR", "podman".to_string())));
+        let docker = machine_entries(&MachineConfig { engine: crate::engine::EngineKind::Docker, ..cfg }, std::path::Path::new("/x"));
+        assert!(docker.contains(&("WAFLAVOR", "docker".to_string())));
         assert!(e.contains(&("RDP_PORT", "47400".to_string())));
         assert!(e.contains(&("RDP_IP", "127.0.0.1".to_string())));
     }

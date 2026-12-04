@@ -6,4 +6,4 @@ Exec=winapps-manager
 Icon=winapps-manager
 Terminal=false
 Categories=System;Emulator;
-Keywords=Windows;WinApps;RDP;Podman;
+Keywords=Windows;WinApps;RDP;Podman;Docker;

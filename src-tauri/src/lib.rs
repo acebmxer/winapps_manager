@@ -4,6 +4,7 @@ mod apps;
 mod autostart;
 mod change;
 mod checks;
+mod engine;
 mod guest;
 mod guest_update;
 mod install;
@@ -11,7 +12,6 @@ mod live;
 mod machine;
 mod maintenance;
 mod oem;
-mod podman;
 mod rdp_args;
 mod secret;
 mod settings;
@@ -78,11 +78,12 @@ pub fn run() {
             settings::save_settings,
             accent::system_accent,
             checks::run_checks,
+            checks::container_engines,
             machine::get_machine_config,
             machine::default_machine_config,
             machine::setup_options,
             machine::validate_machine_config,
-            podman::machine_status,
+            engine::machine_status,
             install::install_start,
             install::install_status,
             install::install_cancel,
@@ -110,12 +111,12 @@ pub fn run() {
             apps::custom_app_remove,
             apps::app_icon_from_file,
             apps::app_icon_from_windows,
-            podman::machine_start,
-            podman::machine_stop,
-            podman::machine_restart,
-            podman::machine_pause,
-            podman::machine_unpause,
-            podman::machine_remove,
+            engine::machine_start,
+            engine::machine_stop,
+            engine::machine_restart,
+            engine::machine_pause,
+            engine::machine_unpause,
+            engine::machine_remove,
             change::machine_change,
             change::host_resources,
             change::smartcard_service,

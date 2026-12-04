@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
+use crate::engine::EngineKind;
+
 /// Free space the machine needs where it is installed.
 const MIN_FREE_GIB: u64 = 32;
 /// The least memory the computer needs to run Windows next to its own desktop.
@@ -264,14 +266,17 @@ pub fn find_freerdp() -> Result<Launcher, String> {
     choose_freerdp(&found, flatpak).ok_or_else(|| "FreeRDP 3 with sound was not found. The Setup page says how to install it.".to_string())
 }
 
-// ---- Podman -------------------------------------------------------------------
+// ---- Podman and Docker ----------------------------------------------------------
+
+const PODMAN_HELP: &str =
+    "Install Podman (Fedora: sudo dnf install podman; Debian/Ubuntu: sudo apt install podman; Arch: sudo pacman -S podman; openSUSE: sudo zypper install podman).";
+const DOCKER_HELP: &str =
+    "Install Docker (Fedora: sudo dnf install moby-engine; Debian/Ubuntu: sudo apt install docker.io; Arch: sudo pacman -S docker; openSUSE: sudo zypper install docker), then start it: sudo systemctl enable --now docker.";
 
 fn check_podman(version_output: Option<String>, info: Option<Result<String, String>>) -> Check {
     const TITLE: &str = "Podman";
-    const HELP: &str =
-        "Install Podman (Fedora: sudo dnf install podman; Debian/Ubuntu: sudo apt install podman; Arch: sudo pacman -S podman; openSUSE: sudo zypper install podman).";
     let Some(version_output) = version_output else {
-        return fail("podman", TITLE, "Podman was not found", HELP);
+        return fail("podman", TITLE, "Podman was not found", PODMAN_HELP);
     };
     let version = version_output.split_whitespace().last().unwrap_or("").to_string();
     match info {
@@ -303,6 +308,110 @@ fn probe_podman() -> Check {
     check_podman(version, info)
 }
 
+/// What `docker --version` printed, unless this `docker` is Podman answering to
+/// that name (the `podman-docker` package): that one is Podman, not a second program.
+fn docker_version_output() -> Option<String> {
+    output_of("docker", &["--version"]).filter(|v| {
+        let lower = v.to_lowercase();
+        !lower.contains("podman") && !lower.contains("emulate")
+    })
+}
+
+/// The number in "Docker version 27.3.1, build ce12230".
+fn docker_version(output: &str) -> String {
+    output.split_whitespace().skip_while(|t| *t != "version").nth(1).unwrap_or("").trim_end_matches(',').to_string()
+}
+
+/// `info` is what `docker info --format '{{.SecurityOptions}}'` printed, or the
+/// last line of what it complained about (the program ran, the daemon did not answer).
+fn check_docker(version_output: Option<String>, info: Option<Result<String, String>>) -> Check {
+    const TITLE: &str = "Docker";
+    let Some(version_output) = version_output else {
+        return fail("docker", TITLE, "Docker was not found", DOCKER_HELP);
+    };
+    let version = docker_version(&version_output);
+    match info {
+        Some(Ok(options)) => pass(
+            "docker",
+            TITLE,
+            format!("Docker {version}, {}", if options.contains("rootless") { "rootless" } else { "running as root" }),
+        ),
+        Some(Err(e)) if e.to_lowercase().contains("permission denied") => fail(
+            "docker",
+            TITLE,
+            format!("Docker {version} does not let your user use it: {e}"),
+            "Add your user to the docker group, then log out and back in: sudo usermod -aG docker $USER",
+        ),
+        Some(Err(e)) => fail(
+            "docker",
+            TITLE,
+            format!("Docker {version} is installed but did not answer: {e}"),
+            "Start Docker: sudo systemctl enable --now docker",
+        ),
+        None => fail("docker", TITLE, format!("Docker {version} could not be asked about itself"), ""),
+    }
+}
+
+fn probe_docker() -> Check {
+    let version = docker_version_output();
+    let info = version.as_ref().map(|_| {
+        let out = Command::new("docker")
+            .args(["info", "--format", "{{.SecurityOptions}}"])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| e.to_string());
+        match out {
+            Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+            Ok(o) => Err(String::from_utf8_lossy(&o.stderr)
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("docker info failed")
+                .trim()
+                .to_string()),
+            Err(e) => Err(e),
+        }
+    });
+    check_docker(version, info)
+}
+
+/// A program that runs the machine and was found on this computer.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct InstalledEngine {
+    pub id: EngineKind,
+    pub name: &'static str,
+    pub version: String,
+}
+
+/// The container programs this computer has, so the Setup page offers only those.
+fn installed_engines() -> Vec<InstalledEngine> {
+    EngineKind::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let version = match kind {
+                EngineKind::Podman => output_of("podman", &["--version"]).map(|v| v.split_whitespace().last().unwrap_or("").to_string()),
+                EngineKind::Docker => docker_version_output().map(|v| docker_version(&v)),
+            }?;
+            Some(InstalledEngine { id: kind, name: kind.name(), version })
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn container_engines() -> Result<Vec<InstalledEngine>, String> {
+    tauri::async_runtime::spawn_blocking(installed_engines).await.map_err(|e| e.to_string())
+}
+
+/// The check for the program that runs Windows, before the person has picked one.
+fn check_no_engine(installed: &[InstalledEngine]) -> Check {
+    const TITLE: &str = "Container program";
+    if installed.is_empty() {
+        fail("engine", TITLE, "Neither Podman nor Docker was found", format!("{PODMAN_HELP} Or: {DOCKER_HELP}"))
+    } else {
+        fail("engine", TITLE, "Choose the program that runs Windows", "Pick Podman or Docker above.")
+    }
+}
+
 fn check_keyring(result: Result<(), String>) -> Check {
     const TITLE: &str = "Password storage";
     match result {
@@ -316,14 +425,19 @@ fn check_keyring(result: Result<(), String>) -> Check {
     }
 }
 
-/// Runs every check. `install_dir` is where the machine would be installed.
-pub fn run(install_dir: &Path) -> Vec<Check> {
+/// Runs every check. `install_dir` is where the machine would be installed;
+/// `engine` is the program the person chose to run it, or none yet.
+pub fn run(install_dir: &Path, engine: Option<EngineKind>) -> Vec<Check> {
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let found: Vec<FreerdpFound> = FREERDP.iter().filter_map(|p| probe_freerdp(p)).collect();
     let flatpak = output_of("flatpak", &["info", FREERDP_FLATPAK]).is_some();
     vec![
-        probe_podman(),
+        match engine {
+            Some(EngineKind::Podman) => probe_podman(),
+            Some(EngineKind::Docker) => probe_docker(),
+            None => check_no_engine(&installed_engines()),
+        },
         check_kvm(device_access("/dev/kvm"), cpu_can_virtualize(&cpuinfo)),
         check_tun(device_access("/dev/net/tun")),
         check_freerdp(&found, flatpak),
@@ -335,14 +449,14 @@ pub fn run(install_dir: &Path) -> Vec<Check> {
 }
 
 #[tauri::command]
-pub async fn run_checks(install_dir: Option<String>) -> Result<Vec<Check>, String> {
+pub async fn run_checks(install_dir: Option<String>, engine: Option<EngineKind>) -> Result<Vec<Check>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir: PathBuf = match install_dir {
             Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
             Some(dir) => return Err(format!("The install folder must be a full path: {dir}")),
             None => crate::machine::default_install_dir()?,
         };
-        Ok(run(&dir))
+        Ok(run(&dir, engine))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -463,6 +577,45 @@ mod tests {
         let broken = check_podman(Some("podman version 4.9.0".into()), Some(Err("newuidmap: not found".into())));
         assert_eq!(broken.status, Status::Fail);
         assert!(broken.detail.contains("newuidmap") && broken.help.contains("subuid"));
+    }
+
+    #[test]
+    fn docker_results() {
+        let ok = check_docker(
+            Some("Docker version 27.3.1, build ce12230\n".into()),
+            Some(Ok("[name=seccomp,profile=builtin name=cgroupns]\n".into())),
+        );
+        assert_eq!((ok.status, ok.detail.as_str()), (Status::Ok, "Docker 27.3.1, running as root"));
+        let rootless = check_docker(Some("Docker version 27.3.1, build ce12230".into()), Some(Ok("[name=seccomp name=rootless]".into())));
+        assert_eq!(rootless.detail, "Docker 27.3.1, rootless");
+        assert!(check_docker(None, None).help.contains("Install Docker"));
+        let denied = check_docker(
+            Some("Docker version 27.3.1, build ce12230".into()),
+            Some(Err("permission denied while trying to connect to the Docker daemon socket".into())),
+        );
+        assert_eq!(denied.status, Status::Fail);
+        assert!(denied.help.contains("usermod -aG docker"));
+        let stopped = check_docker(
+            Some("Docker version 27.3.1, build ce12230".into()),
+            Some(Err("failed to connect to the docker API at unix:///var/run/docker.sock".into())),
+        );
+        assert!(stopped.help.contains("systemctl enable --now docker") && stopped.detail.contains("did not answer"));
+    }
+
+    #[test]
+    fn the_docker_version_is_read_from_its_first_line() {
+        assert_eq!(docker_version("Docker version 29.10.1, build c48360f\n"), "29.10.1");
+        assert_eq!(docker_version(""), "");
+    }
+
+    #[test]
+    fn the_container_program_check_asks_for_a_choice_or_for_an_install() {
+        let podman = InstalledEngine { id: EngineKind::Podman, name: "Podman", version: "6.2.1".into() };
+        let none = check_no_engine(&[]);
+        assert_eq!(none.status, Status::Fail);
+        assert!(none.help.contains("Install Podman") && none.help.contains("Install Docker"));
+        let both = check_no_engine(&[podman]);
+        assert_eq!((both.status, both.detail.as_str()), (Status::Fail, "Choose the program that runs Windows"));
     }
 
     #[test]

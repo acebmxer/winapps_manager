@@ -20,6 +20,8 @@ export interface Settings {
   check_updates: boolean;
   /** Also offer beta versions (test builds) as updates. */
   beta_updates: boolean;
+  /** The id of the Windows machine the pages work with; empty until one is picked. */
+  machine: string;
 }
 
 export let settings: Settings = {
@@ -35,9 +37,14 @@ export let settings: Settings = {
   reduce_motion: false,
   check_updates: true,
   beta_updates: false,
+  machine: "",
 };
 
 const listeners: (() => void)[] = [];
+
+let settingsRead: () => void = () => {};
+/** Settles once the saved settings were read (or could not be): what must not run on the defaults waits for it. */
+export const settingsLoaded = new Promise<void>((resolve) => (settingsRead = resolve));
 
 /** Calls `fn` whenever the settings were loaded or saved. */
 export function onSettings(fn: () => void) {
@@ -59,6 +66,7 @@ export async function loadSettings() {
     // Defaults stay; a saved change will write a fresh file.
   }
   changed();
+  settingsRead();
 }
 
 /** Saves the settings with `patch` applied. Returns what went wrong, or null. */

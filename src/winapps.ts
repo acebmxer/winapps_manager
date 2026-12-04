@@ -1,5 +1,6 @@
 // Settings → WinApps: the winapps.conf file the command-line WinApps reads.
-import { api, errorText, type Change, type WinappsConf } from "./api";
+import { api, errorText, selectedMachine, type Change, type WinappsConf } from "./api";
+import { currentMachine } from "./machines";
 import { el, row } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -18,9 +19,14 @@ function describeChange(c: Change): string {
   return c.from === null ? `${c.key}: add "${c.to}"` : `${c.key}: "${c.from}" becomes "${c.to}"`;
 }
 
-/** The row that offers to bring winapps.conf in step with this app's machine, and the box that asks first. */
+/** The row that offers to bring winapps.conf in step with the picked machine, and the box that asks first. */
 async function syncRows(conf: WinappsConf): Promise<HTMLElement[]> {
-  const r = row("Keep in step with this machine", "Writes the machine's user, address, port and back end (Podman or Docker) into the file");
+  const machine = selectedMachine();
+  const name = currentMachine()?.name;
+  const r = row(
+    name ? `Point it at ${name}` : "Keep in step with this machine",
+    "The command-line WinApps reads one machine from this file. This writes the machine's user, address, port and back end (Podman or Docker) into it",
+  );
   const button = el("button", "btn", "Update…");
   button.type = "button";
   const output = el("div", "confirm");
@@ -29,7 +35,7 @@ async function syncRows(conf: WinappsConf): Promise<HTMLElement[]> {
 
   let changes: Change[] | null = null;
   try {
-    changes = await api.previewWinappsSync();
+    changes = await api.previewWinappsSync(machine);
   } catch (e) {
     button.disabled = true;
     r.querySelector(".label")!.append(el("span", "block", errorText(e)));
@@ -40,7 +46,7 @@ async function syncRows(conf: WinappsConf): Promise<HTMLElement[]> {
   }
 
   button.addEventListener("click", async () => {
-    const fresh = await api.previewWinappsSync().catch(() => [] as Change[]);
+    const fresh = await api.previewWinappsSync(machine).catch(() => [] as Change[]);
     if (fresh.length === 0) return;
     output.replaceChildren();
     output.append(el("p", "", "This changes these lines in winapps.conf:"));
@@ -68,7 +74,7 @@ async function syncRows(conf: WinappsConf): Promise<HTMLElement[]> {
     apply.addEventListener("click", async () => {
       apply.disabled = true;
       try {
-        await api.syncWinappsConf();
+        await api.syncWinappsConf(machine);
         await renderWinapps();
       } catch (e) {
         output.append(el("p", "error", `Could not update the file: ${errorText(e)}`));

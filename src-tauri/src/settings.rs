@@ -46,6 +46,10 @@ pub struct Settings {
     /// Also offer beta versions (test builds from the dev branch) as updates.
     #[serde(default)]
     pub(crate) beta_updates: bool,
+    /// The id of the Windows machine the pages work with, and the one that
+    /// starts at sign-in. Empty until the person picks one (the first is used).
+    #[serde(default)]
+    pub(crate) machine: String,
 }
 
 /// Application scaling can be anything FreeRDP takes for `/scale-desktop`.
@@ -82,6 +86,7 @@ impl Default for Settings {
             reduce_motion: false,
             check_updates: true,
             beta_updates: false,
+            machine: String::new(),
         }
     }
 }
@@ -99,6 +104,9 @@ impl Settings {
         }
         if !crate::rdp_args::MONITOR_MODES.contains(&self.multi_monitor.as_str()) {
             return Err(format!("Unknown monitor setting: {}", self.multi_monitor));
+        }
+        if !self.machine.is_empty() && !crate::machine::is_valid_id(&self.machine) {
+            return Err(format!("Not a valid machine id: {}", self.machine));
         }
         crate::rdp_args::parse_extra(&self.freerdp_args)?;
         Ok(())
@@ -220,6 +228,14 @@ mod tests {
         assert_eq!(parse(r#"{"theme": "dark", "app_scale": 150}"#).display_scale, 100, "a file from before these settings");
         assert!(parse(r#"{"smartcard": true, "advanced": true}"#).smartcard);
         assert_eq!(parse(r#"{"freerdp_args": "/v:x"}"#), Settings::default(), "a bad argument is not kept");
+    }
+
+    #[test]
+    fn the_chosen_machine_is_empty_or_a_valid_id() {
+        assert_eq!(Settings::default().machine, "");
+        assert_eq!(parse(r#"{"theme": "dark"}"#).machine, "", "a file from before there were several machines");
+        assert_eq!(parse(r#"{"machine": "m1a2b3c"}"#).machine, "m1a2b3c");
+        assert_eq!(parse(r#"{"machine": "../x"}"#), Settings::default(), "an id that is no id is not kept");
     }
 
     #[test]

@@ -46,7 +46,8 @@ size.*
 > its pages (Apps, Machine, Devices, Settings, Setup, Logs) and follows your
 > desktop's light or dark theme and accent colour. The Setup page checks your
 > computer and walks you through installing Windows in a Podman or Docker
-> container;
+> container, and can set up more than one machine (a picker at the top
+> chooses the one the pages work with);
 > the Machine page starts, stops and pauses it, shows how it is doing and
 > opens its desktop; Logs shows what happened; Devices shares a folder, passes
 > smart cards through and (as an experimental feature) hands USB devices to
@@ -69,14 +70,18 @@ with its own look:
 - Install Windows (10 or 11, your own ISO, or a different language) in a
   Podman or Docker container (you pick which when Windows is set up), choosing
   the CPU cores, RAM, disk size and user name.
-- Start, stop, restart, pause and remove the Windows machine, and start it
+- Keep more than one Windows machine side by side (another edition, another
+  ISO), each with its own disk, resources and password, and pick which one the
+  pages work with.
+- Start, stop, restart, pause and remove a Windows machine, and start it
   with your computer.
 - Show every Windows app (including Store apps), launch them as normal Linux
   windows, add your own, and sort, filter and search them.
 - Show the machine's CPU, memory and disk use.
 - Share a Linux folder with Windows, pass USB devices and smart cards through,
   scale the display, use several monitors, and add your own FreeRDP options.
-- Keep `winapps.conf` in step so the command-line WinApps keeps working.
+- Keep `winapps.conf` in step so the command-line WinApps keeps working (it
+  reads one machine, so Settings points it at the machine you pick).
 - Look for a newer version of itself on GitHub and install it (the files are
   checked against the release's signature first), and keep the small program
   inside Windows up to date.
@@ -85,7 +90,8 @@ with its own look:
 
 Linux with KVM enabled, Podman or Docker, and FreeRDP 3 with sound support. To keep the
 Windows password in your desktop's keyring (KWallet or GNOME Keyring) instead
-of in `winapps.conf`, install `secret-tool` (Fedora: `libsecret`;
+of in files that only you can read (`winapps.conf`, and a file of this app),
+install `secret-tool` (Fedora: `libsecret`;
 Debian/Ubuntu: `libsecret-tools`). Used
 day to day on KDE Plasma on Fedora. The packages install and start on Ubuntu
 24.04, Fedora, openSUSE Tumbleweed and Arch (tested in containers, without a

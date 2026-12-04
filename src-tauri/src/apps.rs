@@ -3,6 +3,11 @@
 //! off), the custom apps the person added, which ones are favourites and how
 //! often each was opened, and opening one program in its own window with
 //! FreeRDP.
+//!
+//! With several machines, each keeps its own list of apps (in its own folder).
+//! The custom apps, the favourites and the counts belong to the person and are
+//! the same whichever machine is shown: a favourite that the other machine does
+//! not have is not shown there, and comes back when its machine is shown.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::live::{connection_arguments, password_for, saved, spawn_freerdp_status};
-use crate::machine::MachineConfig;
+use crate::machine::{self, MachineConfig};
 use crate::settings::{self, config_dir, write_atomic};
 use crate::{applog, checks, guest, rdp_args};
 
@@ -130,20 +135,10 @@ fn update_custom<R>(dir: &Path, change: impl FnOnce(&mut Vec<App>) -> Result<R, 
     update_file(&CUSTOM_LOCK, &dir.join(CUSTOM_FILE), change)
 }
 
-/// Forgets the list of apps read from the removed machine. Favourites, usage
-/// and custom apps are the person's own and stay.
-pub(crate) fn forget_list(app: &AppHandle) -> Result<(), String> {
-    let file = config_dir(app)?.join(CACHE_FILE);
-    match std::fs::remove_file(&file) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Could not remove {}: {e}", file.display())),
-    }
-}
-
-/// The apps read from Windows, then the custom ones.
-fn view(dir: &Path) -> AppsView {
-    let cache: Cache = read_json(&dir.join(CACHE_FILE));
+/// The apps read from the machine whose folder is `machine_dir`, then the
+/// custom ones from `dir` (the person's own files).
+fn view(dir: &Path, machine_dir: &Path) -> AppsView {
+    let cache: Cache = read_json(&machine_dir.join(CACHE_FILE));
     let custom: Vec<App> = read_json(&dir.join(CUSTOM_FILE));
     let state: State = read_json(&dir.join(STATE_FILE));
     let mut apps = cache.apps;
@@ -510,23 +505,26 @@ fn open_window(
 
 /// The saved list, favourites and counts. Does not ask Windows.
 #[tauri::command]
-pub async fn apps_load(app: AppHandle) -> Result<AppsView, String> {
+pub async fn apps_load(app: AppHandle, machine: String) -> Result<AppsView, String> {
     let dir = config_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || view(&dir)).await.map_err(|e| e.to_string())
+    // With no machine there is no list, and the person's own apps show alone.
+    let machine_dir = machine::machine_dir(&app, &machine).unwrap_or_else(|_| dir.join("machines"));
+    tauri::async_runtime::spawn_blocking(move || view(&dir, &machine_dir)).await.map_err(|e| e.to_string())
 }
 
 /// Asks the running Windows for its apps, keeps the answer, and returns it.
 #[tauri::command]
-pub async fn apps_refresh(app: AppHandle) -> Result<AppsView, String> {
-    let cfg = saved(&app)?;
+pub async fn apps_refresh(app: AppHandle, machine: String) -> Result<AppsView, String> {
+    let cfg = saved(&app, &machine)?;
     let dir = config_dir(&app)?;
+    let machine_dir = machine::machine_dir(&app, &cfg.id)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         if !guest::healthy(cfg.guest_port, &cfg.guest_token) {
             return Err("The WinApps service in Windows does not answer. Start Windows and wait a moment.".to_string());
         }
         let apps = fetch_list(&cfg)?;
-        write_json(&dir.join(CACHE_FILE), &Cache { fetched_at: now(), apps })?;
-        Ok(view(&dir))
+        write_json(&machine_dir.join(CACHE_FILE), &Cache { fetched_at: now(), apps })?;
+        Ok(view(&dir, &machine_dir))
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -555,7 +553,7 @@ pub async fn app_set_favourite(app: AppHandle, id: String, favourite: bool) -> R
 
 /// Adds a custom app, or changes one (when the form carries its id). Returns
 /// its name and the page's list again.
-fn save_custom(dir: &Path, input: CustomAppInput) -> Result<(String, AppsView), String> {
+fn save_custom(dir: &Path, machine_dir: &Path, input: CustomAppInput) -> Result<(String, AppsView), String> {
     let editing = input.id.clone();
     let name = update_custom(dir, |list| {
         let id = match editing {
@@ -576,11 +574,11 @@ fn save_custom(dir: &Path, input: CustomAppInput) -> Result<(String, AppsView), 
         }
         Ok(name)
     })?;
-    Ok((name, view(dir)))
+    Ok((name, view(dir, machine_dir)))
 }
 
 /// Takes a custom app away, with its star and its count.
-fn remove_custom(dir: &Path, id: &str) -> Result<(String, AppsView), String> {
+fn remove_custom(dir: &Path, machine_dir: &Path, id: &str) -> Result<(String, AppsView), String> {
     let name = update_custom(dir, |list| {
         let at = list.iter().position(|a| a.id == id).ok_or("That is not a custom app, so it cannot be removed here")?;
         Ok(list.remove(at).name)
@@ -589,14 +587,15 @@ fn remove_custom(dir: &Path, id: &str) -> Result<(String, AppsView), String> {
         state.favourites.retain(|f| f != id);
         state.usage.remove(id);
     })?;
-    Ok((name, view(dir)))
+    Ok((name, view(dir, machine_dir)))
 }
 
 /// Adds a custom app, or changes one. Returns the page's list again.
 #[tauri::command]
-pub async fn custom_app_save(app: AppHandle, input: CustomAppInput) -> Result<AppsView, String> {
+pub async fn custom_app_save(app: AppHandle, machine: String, input: CustomAppInput) -> Result<AppsView, String> {
     let dir = config_dir(&app)?;
-    let result = tauri::async_runtime::spawn_blocking(move || save_custom(&dir, input)).await.map_err(|e| e.to_string())?;
+    let machine_dir = machine::machine_dir(&app, &machine)?;
+    let result = tauri::async_runtime::spawn_blocking(move || save_custom(&dir, &machine_dir, input)).await.map_err(|e| e.to_string())?;
     match result {
         Ok((name, v)) => {
             applog::record(&app, &format!("Saved the custom app {name}"));
@@ -611,9 +610,11 @@ pub async fn custom_app_save(app: AppHandle, input: CustomAppInput) -> Result<Ap
 
 /// Takes a custom app away, with its star and its count.
 #[tauri::command]
-pub async fn custom_app_remove(app: AppHandle, id: String) -> Result<AppsView, String> {
+pub async fn custom_app_remove(app: AppHandle, machine: String, id: String) -> Result<AppsView, String> {
     let dir = config_dir(&app)?;
-    let (name, v) = tauri::async_runtime::spawn_blocking(move || remove_custom(&dir, &id)).await.map_err(|e| e.to_string())??;
+    let machine_dir = machine::machine_dir(&app, &machine)?;
+    let (name, v) =
+        tauri::async_runtime::spawn_blocking(move || remove_custom(&dir, &machine_dir, &id)).await.map_err(|e| e.to_string())??;
     applog::record(&app, &format!("Removed the custom app {name}"));
     Ok(v)
 }
@@ -627,24 +628,28 @@ pub async fn app_icon_from_file(path: String) -> Result<String, String> {
 /// The icon of a program inside Windows, which has to be running. None when the
 /// file has no icon.
 #[tauri::command]
-pub async fn app_icon_from_windows(app: AppHandle, path: String) -> Result<Option<String>, String> {
-    let cfg = saved(&app)?;
+pub async fn app_icon_from_windows(app: AppHandle, machine: String, path: String) -> Result<Option<String>, String> {
+    let cfg = saved(&app, &machine)?;
     tauri::async_runtime::spawn_blocking(move || windows_file_icon(&cfg, path.trim())).await.map_err(|e| e.to_string())?
 }
 
 /// Opens one app in its own window, and counts it.
 #[tauri::command]
-pub async fn app_launch(app: AppHandle, id: String) -> Result<(), String> {
-    let cfg = saved(&app)?;
+pub async fn app_launch(app: AppHandle, machine: String, id: String) -> Result<(), String> {
+    let cfg = saved(&app, &machine)?;
     let dir = config_dir(&app)?;
+    let machine_dir = machine::machine_dir(&app, &cfg.id)?;
     let settings = settings::get_settings(app.clone());
     let result = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         move || {
-            let found =
-                view(&dir).apps.into_iter().find(|a| a.id == id).ok_or("That app is not in the list any more. Refresh the list.")?;
+            let found = view(&dir, &machine_dir)
+                .apps
+                .into_iter()
+                .find(|a| a.id == id)
+                .ok_or("That app is not in the list any more. Refresh the list.")?;
             let launcher = checks::find_freerdp()?;
-            let text = app_arguments(&cfg, &password_for(&cfg)?, &found)?
+            let text = app_arguments(&cfg, &password_for(&app, &cfg)?, &found)?
                 + &scaling_arguments(settings.app_scale)
                 + &rdp_args::app_screen_argument(&launcher);
             let text = rdp_args::apply(&text, &settings, false)?;
@@ -872,7 +877,7 @@ mod tests {
             u.last = 42;
         })
         .unwrap();
-        let v = view(&dir);
+        let v = view(&dir, &dir);
         assert_eq!(v.favourites, ["a", "b"]);
         assert_eq!(v.usage["a"], Usage { count: 1, last: 42 });
         assert!(v.apps.is_empty() && v.fetched_at == 0);
@@ -884,7 +889,7 @@ mod tests {
         let dir = temp_dir("damaged");
         std::fs::write(dir.join(STATE_FILE), "not json").unwrap();
         std::fs::write(dir.join(CACHE_FILE), "{").unwrap();
-        let v = view(&dir);
+        let v = view(&dir, &dir);
         assert!(v.favourites.is_empty() && v.apps.is_empty() && v.usage.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -895,7 +900,7 @@ mod tests {
         let mut a = app("Notepad", r"C:\n.exe", "", "");
         a.icon = Some("data:image/png;base64,AAAA".into());
         write_json(&dir.join(CACHE_FILE), &Cache { fetched_at: 99, apps: vec![a.clone()] }).unwrap();
-        let v = view(&dir);
+        let v = view(&dir, &dir);
         assert_eq!((v.fetched_at, v.apps), (99, vec![a]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1010,7 +1015,7 @@ mod tests {
         let dir = temp_dir("custom");
         write_json(&dir.join(CACHE_FILE), &Cache { fetched_at: 5, apps: vec![app("Notepad", r"C:\n.exe", "", "")] }).unwrap();
 
-        let (name, v) = save_custom(&dir, input("My Tool", r"C:\Tools\tool.exe", "--fast")).unwrap();
+        let (name, v) = save_custom(&dir, &dir, input("My Tool", r"C:\Tools\tool.exe", "--fast")).unwrap();
         assert_eq!(name, "My Tool");
         assert_eq!(v.apps.len(), 2);
         assert_eq!(v.apps[0].source, "windows", "the apps from Windows come first");
@@ -1026,20 +1031,20 @@ mod tests {
         .unwrap();
         let mut edit = input("My Tool 2", r"C:\Tools\tool2.exe", "");
         edit.id = Some(mine.id.clone());
-        let (_, v) = save_custom(&dir, edit).unwrap();
+        let (_, v) = save_custom(&dir, &dir, edit).unwrap();
         assert_eq!((v.apps.len(), v.apps[1].id.as_str(), v.apps[1].name.as_str()), (2, mine.id.as_str(), "My Tool 2"));
         assert_eq!(v.favourites, vec![mine.id.clone()]);
 
         // An id that is not there cannot be edited into existence, and a failed save changes nothing.
         let mut ghost = input("Ghost", r"C:\g.exe", "");
         ghost.id = Some("cdeadbeef000".into());
-        assert!(save_custom(&dir, ghost).unwrap_err().contains("gone"));
-        assert!(save_custom(&dir, input("", r"C:\g.exe", "")).is_err());
-        assert_eq!(view(&dir).apps.len(), 2);
+        assert!(save_custom(&dir, &dir, ghost).unwrap_err().contains("gone"));
+        assert!(save_custom(&dir, &dir, input("", r"C:\g.exe", "")).is_err());
+        assert_eq!(view(&dir, &dir).apps.len(), 2);
 
         // Removing takes the star and the count too; an app from Windows cannot be removed.
-        assert!(remove_custom(&dir, &v.apps[0].id).unwrap_err().contains("not a custom app"));
-        let (name, v) = remove_custom(&dir, &mine.id).unwrap();
+        assert!(remove_custom(&dir, &dir, &v.apps[0].id).unwrap_err().contains("not a custom app"));
+        let (name, v) = remove_custom(&dir, &dir, &mine.id).unwrap();
         assert_eq!((name.as_str(), v.apps.len()), ("My Tool 2", 1));
         assert!(v.favourites.is_empty() && v.usage.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1050,10 +1055,10 @@ mod tests {
         let dir = temp_dir("limit");
         let many: Vec<App> = (0..MAX_CUSTOM_APPS).map(|i| App { id: format!("c{i:012}"), ..app("X", r"C:\x.exe", "", "") }).collect();
         write_json(&dir.join(CUSTOM_FILE), &many).unwrap();
-        assert!(save_custom(&dir, input("One more", r"C:\x.exe", "")).unwrap_err().contains("at most"));
+        assert!(save_custom(&dir, &dir, input("One more", r"C:\x.exe", "")).unwrap_err().contains("at most"));
         let mut edit = input("Renamed", r"C:\x.exe", "");
         edit.id = Some(many[0].id.clone());
-        assert!(save_custom(&dir, edit).is_ok(), "editing is not adding");
+        assert!(save_custom(&dir, &dir, edit).is_ok(), "editing is not adding");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

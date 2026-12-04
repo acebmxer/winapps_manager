@@ -23,6 +23,22 @@ release is cut.
 
 ### Added
 
+- More than one Windows machine. The Setup page sets up another machine next
+  to the ones that exist (another edition, language or ISO file), each with its
+  own name, install folder, disk, ports, CPU cores, memory, container program
+  and password. A picker in the top bar (shown from two machines on) chooses the
+  machine the Machine, Apps, Devices, Settings and Logs pages work with, and the
+  choice is remembered. Starting, stopping, changing and removing one leaves the
+  others untouched. The first machine keeps its container name
+  `winapps-manager`; the others are called `winapps-manager-<id>`. Each machine
+  keeps its password in the desktop keyring under its own entry (a computer with
+  no keyring keeps it in a private file of the machine in the app's folder). The
+  list of apps is per machine; favourites, usage counts and custom apps are
+  shared. `winapps.conf`, which the command-line WinApps reads for one machine,
+  follows the first machine and is pointed at another one from Settings →
+  WinApps. "Start with my session" starts the machine picked at the top. A
+  machine made by an earlier beta is moved into its own folder the first time
+  the app starts. Fixes #7.
 - Setup page: choose Podman or Docker to run the Windows machine. Only the
   programs found on this computer are offered, and the choice is kept with the
   machine: creating, starting, stopping, pausing, removing, the logs, USB

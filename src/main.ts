@@ -1,7 +1,8 @@
 import "./style.css";
 import { applyTheme, type Theme } from "./theme";
-import { refreshMachine, startMachinePage } from "./machine";
-import { openApps, startAppsPage } from "./apps";
+import { refreshMachine, resetMachinePage, startMachinePage } from "./machine";
+import { loadMachines, onMachinePicked, startMachinePicker } from "./machines";
+import { openApps, resetApps, startAppsPage } from "./apps";
 import { openLogs, startLogsPage } from "./logs";
 import { openSetup } from "./setup";
 import { renderWinapps } from "./winapps";
@@ -11,7 +12,7 @@ import { renderMachineSettings } from "./machine_settings";
 import { renderMaintenance } from "./maintenance";
 import { checkForUpdate, renderAbout } from "./about";
 import { updateGuest } from "./guest_update";
-import { onGuestOutdated } from "./live";
+import { onGuestOutdated, resetLive } from "./live";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -46,6 +47,20 @@ function showTab(tab: HTMLButtonElement, focus = false) {
 }
 
 for (const tab of tabs) tab.addEventListener("click", () => showTab(tab));
+
+/** Draws the page that is open again (what it shows depends on the picked machine). */
+function showAgain() {
+  const open = tabs.find((t) => t.getAttribute("aria-selected") === "true");
+  if (open) onShow[open.id]?.();
+}
+
+// Another Windows machine was picked: nothing shown about the last one stays.
+onMachinePicked(() => {
+  resetLive();
+  resetMachinePage();
+  resetApps();
+  void refreshMachine().then(showAgain);
+});
 
 // Arrow keys, Home and End move between tabs, as in any tab bar.
 $("tab-apps").parentElement!.addEventListener("keydown", (e) => {
@@ -163,6 +178,8 @@ $<HTMLInputElement>("settings-search").addEventListener("input", (e) => {
 
 async function start() {
   await loadSettings();
+  startMachinePicker();
+  await loadMachines();
   themeSelect.value = settings.theme;
   applyTheme(settings.theme);
   fillAppScale();

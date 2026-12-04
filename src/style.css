@@ -138,6 +138,9 @@ button, input, select { font: inherit; color: inherit; }
   font-weight: 600;
   white-space: nowrap;
 }
+/* Which Windows machine the pages work with (shown once there are two or more). */
+.picker { max-width: 220px; padding: 4px 10px; border-radius: 20px; font-size: 13px; font-weight: 600; text-overflow: ellipsis; }
+.picker[hidden] { display: none; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
 .dot.off { background: var(--off); }
 

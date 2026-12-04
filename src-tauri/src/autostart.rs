@@ -1,14 +1,15 @@
 //! Starting the Windows machine when the user signs in to their desktop.
 //!
 //! A desktop entry in `~/.config/autostart` runs this app with `--autostart`.
-//! It starts the machine and ends without leaving a window behind.
+//! It starts the machine that is picked in the window (the first one when none
+//! is) and ends without leaving a window behind. The other machines stay off.
 
 use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager};
 
 use crate::engine::{self, Engine};
-use crate::{applog, secret, usb};
+use crate::{applog, machine, secret, usb};
 
 /// The argument the autostart entry gives the app.
 pub const FLAG: &str = "--autostart";
@@ -93,14 +94,18 @@ pub fn run(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let engine = Engine::for_app(&app);
+        let Some(cfg) = machine::selected(&app).ok().flatten() else {
+            app.exit(0);
+            return;
+        };
+        let engine = Engine::for_config(&cfg);
         match engine::status(&engine).state {
             "created" | "stopped" | "failed" => match engine::act(&engine, "start") {
                 Ok(()) => {
-                    applog::record(&app, "Machine: started at sign-in");
-                    usb::attach_saved(&app);
+                    applog::record(&app, &format!("Machine {}: started at sign-in", cfg.name));
+                    usb::attach_saved(&app, &cfg.id);
                 }
-                Err(e) => applog::record(&app, &format!("Machine: could not start at sign-in: {e}")),
+                Err(e) => applog::record(&app, &format!("Machine {}: could not start at sign-in: {e}", cfg.name)),
             },
             "paused" => {
                 let _ = engine::act(&engine, "unpause");

@@ -45,7 +45,8 @@ export function askChange(box: HTMLElement, cfg: MachineConfig, patch: Partial<M
     apply.textContent = running ? "Restarting Windows…" : "Saving…";
     problem.hidden = true;
     try {
-      await api.machineChange({ ...currentChange(cfg), ...patch });
+      // For the machine the question was about, even if another one is picked meanwhile.
+      await api.machineChange({ ...currentChange(cfg), ...patch }, cfg.id);
       box.hidden = true;
       await refreshMachine();
       done();

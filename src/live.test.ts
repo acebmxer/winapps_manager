@@ -4,8 +4,11 @@ import type { Live, MachineInfo, MachineState } from "./api";
 const machineLive = vi.fn<() => Promise<Live>>();
 const machineInfo = vi.fn<() => Promise<MachineInfo>>();
 const syncClockApi = vi.fn<() => Promise<boolean>>();
+/** The machine the pages work with. */
+let picked = "main";
 vi.mock("./api", () => ({
   api: { machineLive: () => machineLive(), machineInfo: () => machineInfo(), syncClock: () => syncClockApi() },
+  selectedMachine: () => picked,
   errorText: (e: unknown) => String(e),
 }));
 
@@ -25,6 +28,7 @@ async function tick() {
 }
 
 beforeEach(() => {
+  picked = "main";
   vi.useFakeTimers();
   machineLive.mockReset();
   machineInfo.mockReset().mockResolvedValue(info());
@@ -153,6 +157,46 @@ describe("polling", () => {
     await tick();
     expect(syncClockApi).toHaveBeenCalled();
     expect(l.getEvents()[0].text).toBe("The Windows clock was set (the computer woke up)");
+  });
+});
+
+describe("picking another machine", () => {
+  it("forgets what was read about the machine that was shown", async () => {
+    const l = await load();
+    machineLive.mockResolvedValue(liveOk());
+    l.startLive(() => "running", () => {});
+    await tick();
+    l.note("something happened");
+    expect(l.getLive()).not.toBeNull();
+    expect(l.getHistory()).toHaveLength(1);
+    l.resetLive();
+    expect(l.getLive()).toBeNull();
+    expect(l.getInfo()).toBeNull();
+    expect(l.getHistory()).toEqual([]);
+    expect(l.getEvents()).toEqual([]);
+  });
+
+  it("does not take in the numbers of a machine that stopped being the picked one while they were asked for", async () => {
+    const l = await load();
+    machineLive.mockImplementation(async () => {
+      picked = "other";
+      return liveOk();
+    });
+    l.startLive(() => "running", () => {});
+    await tick();
+    expect(l.getLive()).toBeNull();
+    expect(l.getHistory()).toEqual([]);
+    expect(machineInfo).not.toHaveBeenCalled();
+  });
+
+  it("does not note a clock that was set on a machine that is no longer shown", async () => {
+    const l = await load();
+    syncClockApi.mockImplementation(async () => {
+      picked = "other";
+      return true;
+    });
+    await l.syncClock("test");
+    expect(l.getEvents()).toEqual([]);
   });
 });
 

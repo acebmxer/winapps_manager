@@ -3,9 +3,10 @@
 //! resume, remove, and read its state.
 //!
 //! Everything goes through the `podman` or `docker` program with fixed argument
-//! lists (no shell). The app only ever touches the container named
-//! `winapps-manager` that carries its own label; a container with that name
-//! from anywhere else is reported and left alone.
+//! lists (no shell). The app only ever touches the container of a machine it
+//! knows (`winapps-manager`, or `winapps-manager-<id>` for the others) when it
+//! carries the app's own label; a container with that name from anywhere else
+//! is reported and left alone.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -46,25 +47,34 @@ impl EngineKind {
     }
 }
 
-/// Podman or Docker, found on the PATH (or another program in tests).
+/// Podman or Docker, found on the PATH (or another program in tests), working
+/// on the container of one machine.
 pub struct Engine {
     kind: EngineKind,
     program: OsString,
+    /// The container this engine acts on.
+    pub(crate) container: String,
 }
 
 impl Engine {
+    /// The program, acting on the first machine's container.
     pub fn new(kind: EngineKind) -> Self {
-        Engine { kind, program: OsString::from(kind.program()) }
+        Engine { kind, program: OsString::from(kind.program()), container: CONTAINER.to_string() }
     }
 
-    /// The program the saved machine uses; Podman when there is no saved machine.
-    pub fn for_app(app: &AppHandle) -> Self {
-        Engine::new(machine::load(app).ok().flatten().map(|c| c.engine).unwrap_or_default())
+    /// The program and the container of this machine.
+    pub fn for_config(cfg: &MachineConfig) -> Self {
+        Engine { container: cfg.container.clone(), ..Engine::new(cfg.engine) }
+    }
+
+    /// The program and container of the saved machine `id`; Podman when there is no such machine.
+    pub fn for_machine(app: &AppHandle, id: &str) -> Self {
+        machine::load(app, id).ok().flatten().map_or_else(|| Engine::new(EngineKind::default()), |cfg| Engine::for_config(&cfg))
     }
 
     #[cfg(test)]
     pub(crate) fn with_program(kind: EngineKind, program: impl AsRef<std::ffi::OsStr>) -> Self {
-        Engine { kind, program: program.as_ref().to_os_string() }
+        Engine { kind, program: program.as_ref().to_os_string(), container: CONTAINER.to_string() }
     }
 
     /// What is said when the program is not on this computer.
@@ -180,7 +190,7 @@ impl Engine {
     /// The last `lines` lines the container printed, colours removed.
     pub fn logs_tail(&self, lines: usize) -> String {
         let n = lines.to_string();
-        match self.run(&["logs", "--tail", &n, CONTAINER], None) {
+        match self.run(&["logs", "--tail", &n, &self.container], None) {
             Ok(out) => strip_ansi(&format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))),
             Err(_) => String::new(),
         }
@@ -196,11 +206,11 @@ impl Engine {
         }
     }
 
-    /// Whether a container named `winapps-manager` exists.
+    /// Whether the machine's container exists.
     fn container_exists(&self) -> Result<bool, String> {
         match self.kind {
             EngineKind::Podman => {
-                let out = self.run(&["container", "exists", CONTAINER], None)?;
+                let out = self.run(&["container", "exists", &self.container], None)?;
                 match out.status.code() {
                     Some(0) => Ok(true),
                     Some(1) => Ok(false),
@@ -209,7 +219,7 @@ impl Engine {
             }
             // Docker has no `container exists`: inspecting says "No such container".
             EngineKind::Docker => {
-                let out = self.run(&["container", "inspect", "--format", "{{.Id}}", CONTAINER], None)?;
+                let out = self.run(&["container", "inspect", "--format", "{{.Id}}", &self.container], None)?;
                 if out.status.success() {
                     Ok(true)
                 } else if String::from_utf8_lossy(&out.stderr).contains("No such container") {
@@ -306,14 +316,14 @@ impl MachineStatus {
 }
 
 /// The status in the output of `container inspect` (the same list in Podman and Docker).
-fn parse_status(json: &str) -> Result<MachineStatus, String> {
+fn parse_status(json: &str, container: &str) -> Result<MachineStatus, String> {
     let value: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("Unreadable container information: {e}"))?;
     let item = value.get(0).ok_or("No information came back for the container")?;
     let label = LABEL.split_once('=').unwrap_or((LABEL, ""));
     let ours = item.pointer("/Config/Labels").and_then(|l| l.get(label.0)).and_then(|v| v.as_str()) == Some(label.1);
     if !ours {
         return Ok(MachineStatus {
-            detail: format!("A container named {CONTAINER} already exists and was not created by WinApps-Manager"),
+            detail: format!("A container named {container} already exists and was not created by WinApps-Manager"),
             ..MachineStatus::new("foreign")
         });
     }
@@ -341,17 +351,18 @@ pub(crate) fn status(engine: &Engine) -> MachineStatus {
         Err(e) => return MachineStatus { detail: e, ..MachineStatus::new("failed") },
     }
     // Podman needs `--format json` for JSON; Docker's plain output already is.
+    let name = engine.container.as_str();
     let args: &[&str] = match engine.kind {
-        EngineKind::Podman => &["container", "inspect", "--format", "json", CONTAINER],
-        EngineKind::Docker => &["container", "inspect", CONTAINER],
+        EngineKind::Podman => &["container", "inspect", "--format", "json", name],
+        EngineKind::Docker => &["container", "inspect", name],
     };
-    match engine.run_ok(args, None).and_then(|json| parse_status(&json)) {
+    match engine.run_ok(args, None).and_then(|json| parse_status(&json, name)) {
         Ok(status) => status,
         Err(e) => MachineStatus { detail: e, ..MachineStatus::new("failed") },
     }
 }
 
-/// Fails unless the container named `winapps-manager` is this app's own.
+/// Fails unless the machine's container is this app's own.
 fn require_ours(engine: &Engine) -> Result<MachineStatus, String> {
     let status = status(engine);
     match status.state {
@@ -370,10 +381,13 @@ pub(crate) fn create(engine: &Engine, cfg: &MachineConfig, password: &str, iso: 
     if password.is_empty() {
         return Err("The Windows password cannot be empty".to_string());
     }
+    if engine.container != cfg.container {
+        return Err(format!("The engine works on {}, not on {}", engine.container, cfg.container));
+    }
     match status(engine).state {
         "none" => {}
         "no-engine" => return Err(engine.missing()),
-        _ => return Err(format!("A container named {CONTAINER} already exists")),
+        _ => return Err(format!("A container named {} already exists", cfg.container)),
     }
     cfg.create_dirs()?;
     let mut args: Vec<&str> = vec!["create"];
@@ -386,18 +400,18 @@ pub(crate) fn create(engine: &Engine, cfg: &MachineConfig, password: &str, iso: 
 /// limit and then kills it. So a paused machine is resumed first.
 fn resume_if_docker_paused(engine: &Engine, status: &MachineStatus) -> Result<(), String> {
     if engine.kind == EngineKind::Docker && status.state == "paused" {
-        engine.run_ok(&["unpause", CONTAINER], None)?;
+        engine.run_ok(&["unpause", &engine.container], None)?;
     }
     Ok(())
 }
 
-/// `<program> <verb> winapps-manager`, after checking the container is ours.
+/// `<program> <verb> <container>`, after checking the container is ours.
 pub(crate) fn act(engine: &Engine, verb: &str) -> Result<(), String> {
     let status = require_ours(engine)?;
     if matches!(verb, "stop" | "restart") {
         resume_if_docker_paused(engine, &status)?;
     }
-    engine.run_ok(&[verb, CONTAINER], None).map(|_| ())
+    engine.run_ok(&[verb, &engine.container], None).map(|_| ())
 }
 
 pub(crate) fn remove(engine: &Engine) -> Result<(), String> {
@@ -406,11 +420,11 @@ pub(crate) fn remove(engine: &Engine) -> Result<(), String> {
     // A running machine is stopped first (Windows gets up to two minutes to shut
     // down). The install folder is not touched.
     match engine.kind {
-        EngineKind::Podman => engine.run_ok(&["rm", "--force", "--time", "120", CONTAINER], None).map(|_| ()),
+        EngineKind::Podman => engine.run_ok(&["rm", "--force", "--time", "120", &engine.container], None).map(|_| ()),
         // Docker's `rm --force` kills the container at once and has no time limit option.
         EngineKind::Docker => {
-            engine.run_ok(&["stop", "-t", "120", CONTAINER], None)?;
-            engine.run_ok(&["rm", "--force", CONTAINER], None).map(|_| ())
+            engine.run_ok(&["stop", "-t", "120", &engine.container], None)?;
+            engine.run_ok(&["rm", "--force", &engine.container], None).map(|_| ())
         }
     }
 }
@@ -421,10 +435,10 @@ async fn background<T: Send + 'static>(job: impl FnOnce() -> Result<T, String> +
 }
 
 #[tauri::command]
-pub async fn machine_status(app: AppHandle) -> MachineStatus {
+pub async fn machine_status(app: AppHandle, machine: String) -> MachineStatus {
     tauri::async_runtime::spawn_blocking(move || {
-        let saved = machine::load(&app).ok().flatten();
-        let state = status(&Engine::new(saved.as_ref().map(|c| c.engine).unwrap_or_default()));
+        let saved = machine::load(&app, &machine).ok().flatten();
+        let state = status(&saved.as_ref().map_or_else(|| Engine::new(EngineKind::default()), Engine::for_config));
         // With no machine yet, a missing Podman says nothing: Docker may be the one to use.
         if saved.is_none() && state.state == "no-engine" {
             MachineStatus::new("none")
@@ -437,48 +451,49 @@ pub async fn machine_status(app: AppHandle) -> MachineStatus {
 }
 
 /// Runs one container action off the window's thread and notes how it went in the log.
-async fn logged(app: AppHandle, verb: &'static str) -> Result<(), String> {
+async fn logged(app: AppHandle, id: String, verb: &'static str) -> Result<(), String> {
+    let name = machine::load(&app, &id).ok().flatten().map_or_else(|| id.clone(), |cfg| cfg.name);
     let result = background({
-        let app = app.clone();
-        move || act(&Engine::for_app(&app), verb)
+        let (app, id) = (app.clone(), id.clone());
+        move || act(&Engine::for_machine(&app, &id), verb)
     })
     .await;
     // The kept USB devices go into a machine that has just started.
     if result.is_ok() && matches!(verb, "start" | "restart") {
         let app = app.clone();
-        std::thread::spawn(move || crate::usb::attach_saved(&app));
+        std::thread::spawn(move || crate::usb::attach_saved(&app, &id));
     }
     match &result {
-        Ok(()) => crate::applog::record(&app, &format!("Machine: {verb} done")),
-        Err(e) => crate::applog::record(&app, &format!("Machine: {verb} failed: {e}")),
+        Ok(()) => crate::applog::record(&app, &format!("Machine {name}: {verb} done")),
+        Err(e) => crate::applog::record(&app, &format!("Machine {name}: {verb} failed: {e}")),
     }
     result
 }
 
 #[tauri::command]
-pub async fn machine_start(app: AppHandle) -> Result<(), String> {
-    logged(app, "start").await
+pub async fn machine_start(app: AppHandle, machine: String) -> Result<(), String> {
+    logged(app, machine, "start").await
 }
 
 /// Stops Windows cleanly; this can take up to two minutes.
 #[tauri::command]
-pub async fn machine_stop(app: AppHandle) -> Result<(), String> {
-    logged(app, "stop").await
+pub async fn machine_stop(app: AppHandle, machine: String) -> Result<(), String> {
+    logged(app, machine, "stop").await
 }
 
 #[tauri::command]
-pub async fn machine_restart(app: AppHandle) -> Result<(), String> {
-    logged(app, "restart").await
+pub async fn machine_restart(app: AppHandle, machine: String) -> Result<(), String> {
+    logged(app, machine, "restart").await
 }
 
 #[tauri::command]
-pub async fn machine_pause(app: AppHandle) -> Result<(), String> {
-    logged(app, "pause").await
+pub async fn machine_pause(app: AppHandle, machine: String) -> Result<(), String> {
+    logged(app, machine, "pause").await
 }
 
 #[tauri::command]
-pub async fn machine_unpause(app: AppHandle) -> Result<(), String> {
-    logged(app, "unpause").await
+pub async fn machine_unpause(app: AppHandle, machine: String) -> Result<(), String> {
+    logged(app, machine, "unpause").await
 }
 
 /// The container and, when asked, the Windows disk and setup files of the
@@ -494,33 +509,34 @@ fn take_away(engine: &Engine, saved: Option<&MachineConfig>, delete_data: bool) 
     }
 }
 
-/// Removes the container, the saved settings, the password in the keyring and
-/// the list of apps read from Windows. With `delete_data` the Windows disk and
-/// setup files in the install folder go too; without it they stay, and a new
-/// machine set up in the same folder starts from them. `winapps.conf` and the
-/// shared folder are never touched.
+/// Removes the machine `id`: its container, its saved settings, its password
+/// (in the keyring, or in the file kept for it) and the list of apps read from
+/// Windows. With `delete_data` the Windows disk and setup files in the install
+/// folder go too; without it they stay, and a new machine set up in the same
+/// folder starts from them. The other machines, `winapps.conf`, the favourites
+/// and custom apps, and the shared folder are never touched.
 #[tauri::command]
-pub async fn machine_remove(app: AppHandle, delete_data: bool) -> Result<(), String> {
+pub async fn machine_remove(app: AppHandle, machine: String, delete_data: bool) -> Result<(), String> {
+    let name = machine::load(&app, &machine).ok().flatten().map_or_else(|| machine.clone(), |cfg| cfg.name);
     let result = background({
         let app = app.clone();
         move || {
-            let saved = machine::load(&app).ok().flatten();
-            let engine = Engine::new(saved.as_ref().map(|c| c.engine).unwrap_or_default());
-            take_away(&engine, saved.as_ref(), delete_data)?;
-            machine::forget(&app)?;
-            if let Some(cfg) = saved.filter(|c| c.keyring) {
-                crate::secret::forget(&cfg.username)?;
+            let saved = machine::load(&app, &machine)?.ok_or("There is no such Windows machine")?;
+            take_away(&Engine::for_config(&saved), Some(&saved), delete_data)?;
+            if saved.keyring {
+                crate::secret::forget(&saved.keyring_account())?;
             }
-            crate::apps::forget_list(&app)
+            // Its folder holds the settings, the list of apps and the password file.
+            machine::forget(&app, &saved.id)
         }
     })
     .await;
     match &result {
         Ok(()) => crate::applog::record(
             &app,
-            if delete_data { "Machine: removed, with its Windows disk" } else { "Machine: removed, Windows disk kept" },
+            &format!("Machine {name}: removed, {}", if delete_data { "with its Windows disk" } else { "Windows disk kept" }),
         ),
-        Err(e) => crate::applog::record(&app, &format!("Machine: remove failed: {e}")),
+        Err(e) => crate::applog::record(&app, &format!("Machine {name}: remove failed: {e}")),
     }
     result
 }
@@ -550,23 +566,23 @@ mod tests {
             ("removing", 0, "busy"),
         ];
         for (podman, exit, ours) in cases {
-            let s = parse_status(&inspect(podman, exit, true)).unwrap();
+            let s = parse_status(&inspect(podman, exit, true), CONTAINER).unwrap();
             assert_eq!((s.state, s.exit_code), (ours, Some(exit)), "{podman}");
         }
     }
 
     #[test]
     fn a_container_without_our_label_is_foreign() {
-        let s = parse_status(&inspect("running", 0, false)).unwrap();
+        let s = parse_status(&inspect("running", 0, false), "winapps-manager-m1a2b3c").unwrap();
         assert_eq!(s.state, "foreign");
-        assert!(s.detail.contains(CONTAINER));
+        assert!(s.detail.contains("winapps-manager-m1a2b3c"));
     }
 
     #[test]
     fn odd_output_is_an_error_not_a_guess() {
-        assert!(parse_status("not json").is_err());
-        assert!(parse_status("[]").is_err());
-        assert!(parse_status(&inspect("teleporting", 0, true)).is_err());
+        assert!(parse_status("not json", CONTAINER).is_err());
+        assert!(parse_status("[]", CONTAINER).is_err());
+        assert!(parse_status(&inspect("teleporting", 0, true), CONTAINER).is_err());
     }
 
     #[test]
@@ -776,6 +792,28 @@ mod tests {
         f.set("fail", "");
         let dir = f.dir.join("data");
         assert_eq!(create(&f.podman, &cfg(&dir), "pw", None), Err("it broke".to_string()));
+    }
+
+    #[test]
+    fn each_machine_acts_on_its_own_container_only() {
+        let f = Fake::new("second");
+        f.running(true);
+        let second = MachineConfig { id: "m1a2b3c".into(), container: machine::container_name("m1a2b3c"), ..cfg(&f.dir.join("data2")) };
+        let other = Engine { container: second.container.clone(), ..Engine::with_program(EngineKind::Podman, f.dir.join("podman")) };
+        act(&other, "start").unwrap();
+        assert_eq!(f.calls().last().map(String::as_str), Some("start winapps-manager-m1a2b3c"));
+        remove(&other).unwrap();
+        assert_eq!(f.calls().last().map(String::as_str), Some("rm --force --time 120 winapps-manager-m1a2b3c"));
+        assert!(f.calls().iter().all(|c| !c.ends_with(" winapps-manager")), "the first machine is not touched: {:?}", f.calls());
+
+        f.set("exists", "1");
+        let dir = f.dir.join("data2");
+        create(&other, &second, "pw", None).unwrap();
+        let call = f.calls().into_iter().find(|c| c.starts_with("create ")).unwrap();
+        assert!(call.contains("--name winapps-manager-m1a2b3c"), "{call}");
+        // An engine for one machine never creates another machine's container.
+        assert!(create(&f.podman, &second, "pw", None).unwrap_err().contains("not on winapps-manager-m1a2b3c"));
+        assert!(dir.join("storage").is_dir());
     }
 
     // ---- Docker -------------------------------------------------------------

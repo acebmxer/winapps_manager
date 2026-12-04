@@ -1,6 +1,6 @@
 // The Devices page: the folder shared with Windows, smart cards and USB devices.
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, errorText, type MachineConfig, type UsbRow, type UsbView } from "./api";
+import { api, errorText, selectedMachine, type MachineConfig, type UsbRow, type UsbView } from "./api";
 import { askChange } from "./machine_change";
 import { machineExists } from "./machine";
 import { settings, onSettings } from "./prefs";
@@ -131,7 +131,7 @@ function usbRow(d: UsbRow, view: UsbView, error: HTMLElement): HTMLElement[] {
     on.disabled = true;
     error.hidden = true;
     try {
-      await api.usbSet(d, on.checked);
+      await api.usbSet(d, on.checked, selectedMachine());
     } catch (e) {
       on.checked = !on.checked;
       error.textContent = errorText(e);
@@ -200,7 +200,10 @@ async function refresh(full = true) {
     view.hidden = true;
     return;
   }
-  const cfg = await api.machineConfig().catch(() => null);
+  const id = selectedMachine();
+  const cfg = await api.machineConfig(id).catch(() => null);
+  // Another machine was picked meanwhile: the page is drawn again for it.
+  if (id !== selectedMachine()) return;
   if (cfg === null) {
     empty.hidden = false;
     view.hidden = true;
@@ -214,8 +217,8 @@ async function refresh(full = true) {
     renderShare(cfg);
     void smartcardNote();
   }
-  const usb = await api.usbList().catch(() => null);
-  if (!asking) renderUsb(cfg, usb);
+  const usb = await api.usbList(id).catch(() => null);
+  if (!asking && id === selectedMachine()) renderUsb(cfg, usb);
 }
 
 export async function openDevices() {

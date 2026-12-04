@@ -174,7 +174,7 @@ fn machine_entries(cfg: &MachineConfig, program: &std::path::Path) -> Vec<(&'sta
         ("WAFLAVOR", cfg.engine.program().to_string()),
     ];
     if cfg.keyring {
-        entries.push(("RDP_ASKPASS", crate::secret::askpass_command(program, &cfg.username)));
+        entries.push(("RDP_ASKPASS", crate::secret::askpass_command(program, &cfg.keyring_account())));
         entries.push((PASSWORD_KEY, String::new()));
     }
     entries
@@ -241,23 +241,31 @@ fn changes(text: &str, entries: &[(&'static str, String)]) -> Vec<Change> {
         .collect()
 }
 
-/// What `sync_winapps_conf` would change for the current machine.
+/// What `sync_winapps_conf` would change for the machine `machine`.
 #[tauri::command]
-pub fn preview_winapps_sync(app: tauri::AppHandle) -> Result<Vec<Change>, String> {
-    let cfg = machine::load(&app)?.ok_or("There is no Windows machine yet")?;
+pub fn preview_winapps_sync(app: tauri::AppHandle, machine: String) -> Result<Vec<Change>, String> {
+    let cfg = machine::load(&app, &machine)?.ok_or("There is no Windows machine yet")?;
     let path = conf_path().ok_or("Cannot find your home folder")?;
     let text = read_conf(&path)?.unwrap_or_default();
     Ok(changes(&text, &machine_entries(&cfg, &crate::secret::own_program())))
 }
 
-/// Writes the machine's user name, address, port and back end into
-/// winapps.conf. The first time it changes an existing file, the original is
-/// copied to `winapps.conf.wam-backup` (kept, never overwritten) so the change
-/// can be undone. The file stays readable by its owner only.
+/// Points winapps.conf at the machine `machine`: its user name, address, port
+/// and back end (WinApps reads one machine from the file). The first time it
+/// changes an existing file, the original is copied to `winapps.conf.wam-backup`
+/// (kept, never overwritten) so the change can be undone. The file stays
+/// readable by its owner only. A machine whose password is not in the keyring
+/// gets its password written to the file as `RDP_PASS`, as WinApps needs it.
 #[tauri::command]
-pub fn sync_winapps_conf(app: tauri::AppHandle) -> Result<Vec<Change>, String> {
-    let cfg = machine::load(&app)?.ok_or("There is no Windows machine yet")?;
-    sync(&cfg, &crate::secret::own_program())
+pub fn sync_winapps_conf(app: tauri::AppHandle, machine: String) -> Result<Vec<Change>, String> {
+    let cfg = machine::load(&app, &machine)?.ok_or("There is no Windows machine yet")?;
+    let done = sync(&cfg, &crate::secret::own_program())?;
+    if !cfg.keyring {
+        if let Some(password) = crate::secret::file_lookup(&machine::machine_dir(&app, &cfg.id)?) {
+            set_password(&password)?;
+        }
+    }
+    Ok(done)
 }
 
 /// `sync_winapps_conf` for a given machine and program path.
@@ -450,6 +458,17 @@ mod tests {
         assert!(e.contains(&(PASSWORD_KEY, String::new())));
         let plain = machine_entries(&MachineConfig { keyring: false, ..cfg }, std::path::Path::new("/x"));
         assert!(plain.iter().all(|(k, _)| *k != "RDP_ASKPASS" && *k != PASSWORD_KEY));
+    }
+
+    #[test]
+    fn each_machine_has_its_own_keyring_entry_in_the_file() {
+        let first = MachineConfig { keyring: true, username: "nick".into(), ..MachineConfig::default_for("/x") };
+        let other = MachineConfig { id: "m1a2b3c".into(), container: crate::machine::container_name("m1a2b3c"), ..first.clone() };
+        let ask = |c: &MachineConfig| {
+            machine_entries(c, std::path::Path::new("/bin/x")).into_iter().find(|(k, _)| *k == "RDP_ASKPASS").unwrap().1
+        };
+        assert_eq!(ask(&first), "'/bin/x' --askpass 'nick'");
+        assert_eq!(ask(&other), "'/bin/x' --askpass 'nick@m1a2b3c'");
     }
 
     #[test]

@@ -1,10 +1,11 @@
 // The Windows machine: the state chip and power button in the top bar, and the
 // Machine page. The state comes from the container program (Podman or Docker) every few seconds.
-import { api, errorText, type MachineAction, type MachineConfig, type MachineState, type MachineStatus } from "./api";
+import { api, errorText, selectedMachine, type MachineAction, type MachineConfig, type MachineState, type MachineStatus } from "./api";
 import { lineChart } from "./chart";
 import { editionName, engineName, loadOptions } from "./options";
 import { getEvents, getHistory, getInfo, getLive, HISTORY_SLOTS, noteState, startLive, syncClock } from "./live";
 import { updateGuest } from "./guest_update";
+import { loadMachines } from "./machines";
 import { button, el, row } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -46,9 +47,12 @@ const POLL_MS = 5000;
 
 let status: MachineStatus = { state: "none", exit_code: null, detail: "" };
 let config: MachineConfig | null = null;
-/** The action running right now, if any. */
-let working: MachineAction | null = null;
+/** The action running right now on each machine (by id). */
+const actions = new Map<string, MachineAction>();
 let actionError = "";
+
+/** The action running now on the machine the page shows, if any. */
+const working = (): MachineAction | null => actions.get(selectedMachine()) ?? null;
 
 /** The states in which a container exists that belongs to this app. */
 function hasMachine(s: MachineStatus): boolean {
@@ -68,7 +72,7 @@ export function startMachine() {
 
 /** The one action the power button does in this state, or null when it does nothing. */
 function powerAction(s: MachineStatus): MachineAction | null {
-  if (working) return null;
+  if (working()) return null;
   switch (s.state) {
     case "created":
     case "stopped":
@@ -97,14 +101,15 @@ function setDot(dot: HTMLElement, kind: string) {
 }
 
 function renderBar() {
-  const text = working ? WORKING_TEXT[working].split("…")[0] + "…" : STATE_TEXT[status.state];
+  const busy = working();
+  const text = busy ? WORKING_TEXT[busy].split("…")[0] + "…" : STATE_TEXT[status.state];
   $("state-text").textContent = text;
-  setDot($("state").querySelector(".dot")!, working ? "warn" : STATE_DOT[status.state]);
+  setDot($("state").querySelector(".dot")!, busy ? "warn" : STATE_DOT[status.state]);
 
   const power = $<HTMLButtonElement>("power");
   const action = powerAction(status);
   power.disabled = action === null;
-  const label = action ? POWER_LABEL[action] : working ? WORKING_TEXT[working] : status.state === "none" ? "There is no Windows machine yet" : STATE_TEXT[status.state];
+  const label = action ? POWER_LABEL[action] : busy ? WORKING_TEXT[busy] : status.state === "none" ? "There is no Windows machine yet" : STATE_TEXT[status.state];
   power.setAttribute("aria-label", label);
   power.title = label;
   power.dataset.action = action ?? "";
@@ -134,6 +139,7 @@ function renderDetails() {
   }
   const c = config;
   const rows: [string, string][] = [
+    ["Name", c.name],
     ["Windows", `${editionName(c.edition)}, ${c.language}`],
     ["User", c.username],
     ["Processor", `${c.cpu_cores} cores`],
@@ -245,16 +251,20 @@ function renderPage() {
     renderEmpty();
     return;
   }
-  setDot($("machine-dot"), working ? "warn" : STATE_DOT[status.state]);
-  $("machine-title").textContent = working ? WORKING_TEXT[working] : STATE_TEXT[status.state];
+  const busy = working();
+  setDot($("machine-dot"), busy ? "warn" : STATE_DOT[status.state]);
+  $("machine-title").textContent = busy ? WORKING_TEXT[busy] : STATE_TEXT[status.state];
   const sub = $("machine-sub");
   if (status.state === "failed") {
     sub.textContent = `Windows stopped with code ${status.exit_code}. ${status.detail}`.trim();
+  } else if (config) {
+    const where = `${editionName(config.edition)} in the ${engineName(config.engine)} container "${config.container}"`;
+    sub.textContent = config.name === editionName(config.edition) ? where : `${config.name}: ${where}`;
   } else {
-    sub.textContent = config ? `${editionName(config.edition)} in the ${engineName(config.engine)} container "winapps-manager"` : "";
+    sub.textContent = "";
   }
 
-  const idle = !working;
+  const idle = !busy;
   const s = status.state;
   const startable = idle && (s === "created" || s === "stopped" || s === "failed");
   const live = idle && (s === "running" || s === "paused");
@@ -284,34 +294,56 @@ function render() {
   renderReadout();
 }
 
+/** Each look at the machine gets a number; only the newest one is shown. */
+let lookNumber = 0;
+
 export async function refreshMachine() {
-  if (working) return;
+  if (working()) return;
+  const look = ++lookNumber;
+  // The list of machines comes first: when the picked machine changed, the pages
+  // were told and look again themselves.
+  if (await loadMachines()) return;
+  const id = selectedMachine();
+  let next: MachineStatus;
+  let saved: MachineConfig | null = null;
   try {
-    const [next, saved] = await Promise.all([api.machineStatus(), api.machineConfig().catch(() => null)]);
-    status = next;
-    config = saved;
+    [next, saved] = await Promise.all([api.machineStatus(id), api.machineConfig(id).catch(() => null)]);
   } catch (e) {
-    status = { state: "failed", exit_code: null, detail: errorText(e) };
+    next = { state: "failed", exit_code: null, detail: errorText(e) };
   }
+  // Another machine was picked, or a newer look started, while this one waited.
+  if (id !== selectedMachine() || look !== lookNumber || working()) return;
+  status = next;
+  config = saved;
   noteState(status.state);
   render();
 }
 
+/** Forgets what the page showed about the machine it showed, when another one is picked. */
+export function resetMachinePage() {
+  status = { state: "none", exit_code: null, detail: "" };
+  config = null;
+  actionError = "";
+  render();
+}
+
 async function run(action: MachineAction) {
-  if (working) return;
-  working = action;
+  const id = selectedMachine();
+  if (actions.has(id)) return;
+  actions.set(id, action);
   actionError = "";
   render();
   try {
-    await api.machineAction(action);
+    await api.machineAction(action, id);
   } catch (e) {
-    actionError = errorText(e);
+    // The error belongs to the machine it happened on.
+    if (id === selectedMachine()) actionError = errorText(e);
   } finally {
-    working = null;
+    actions.delete(id);
   }
   await refreshMachine();
   // A machine that was paused kept the old time.
-  if (action === "unpause" && actionError === "") void syncClock("the machine was resumed");
+  if (action === "unpause" && actionError === "" && id === selectedMachine()) void syncClock("the machine was resumed");
 }
 
 /** Runs a button that starts a viewer, showing what went wrong in the page. */

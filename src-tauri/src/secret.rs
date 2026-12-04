@@ -6,6 +6,9 @@
 //! winapps.conf then holds no password: it names a command, `winapps-manager
 //! --askpass`, that FreeRDP runs to get it (`RDP_ASKPASS`). That command is this
 //! same program with a flag, so nothing else has to be installed to read it.
+//!
+//! A computer without a keyring keeps the password of each machine in a file
+//! that only the person can read, in the machine's own folder (`file_store`).
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -104,10 +107,24 @@ pub fn forget(user: &str) -> Result<(), String> {
 }
 
 /// What goes after `RDP_ASKPASS=` so FreeRDP can fetch the password: this
-/// program with `--askpass` and the user name. The path is quoted for the
-/// shell that WinApps runs it in.
-pub fn askpass_command(program: &std::path::Path, user: &str) -> String {
-    format!("{} --askpass {}", shell_quote(&program.display().to_string()), shell_quote(user))
+/// program with `--askpass` and the keyring entry's name (`account`). The path
+/// is quoted for the shell that WinApps runs it in.
+pub fn askpass_command(program: &std::path::Path, account: &str) -> String {
+    format!("{} --askpass {}", shell_quote(&program.display().to_string()), shell_quote(account))
+}
+
+const PASSWORD_FILE: &str = "password";
+
+/// Keeps the password in a file in `dir` that only the person can read, for a
+/// computer with no keyring.
+pub fn file_store(dir: &std::path::Path, password: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    crate::settings::write_private(&dir.join(PASSWORD_FILE), password)
+}
+
+/// The password kept by `file_store` in `dir`, if there is one.
+pub fn file_lookup(dir: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(PASSWORD_FILE)).ok().filter(|p| !p.is_empty())
 }
 
 /// The program FreeRDP should run: the AppImage when running from one (its
@@ -128,7 +145,7 @@ fn shell_quote(text: &str) -> String {
 /// FreeRDP also passes its prompt as an argument; it is ignored.
 pub fn run_askpass(args: &[String]) -> i32 {
     let Some(user) = args.first() else {
-        eprintln!("usage: winapps-manager --askpass <user>");
+        eprintln!("usage: winapps-manager --askpass <account>");
         return 2;
     };
     match lookup(user) {
@@ -152,6 +169,20 @@ mod tests {
     fn the_askpass_command_is_quoted_for_the_shell() {
         assert_eq!(askpass_command(Path::new("/opt/Win Apps/winapps-manager"), "nick"), "'/opt/Win Apps/winapps-manager' --askpass 'nick'");
         assert_eq!(askpass_command(Path::new("/bin/x"), "o'brien"), r"'/bin/x' --askpass 'o'\''brien'");
+    }
+
+    #[test]
+    fn a_password_kept_in_a_file_is_private_and_comes_back_exactly() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wam-secret-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(file_lookup(&dir), None);
+        file_store(&dir, "p@ss w\"ord$1 \u{e9}").unwrap();
+        assert_eq!(file_lookup(&dir).as_deref(), Some("p@ss w\"ord$1 \u{e9}"));
+        assert_eq!(std::fs::metadata(dir.join(PASSWORD_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+        file_store(&dir, "again").unwrap();
+        assert_eq!(file_lookup(&dir).as_deref(), Some("again"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

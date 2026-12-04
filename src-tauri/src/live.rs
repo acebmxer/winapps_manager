@@ -14,9 +14,9 @@ use crate::guest::{self, Metrics, WindowsInfo};
 use crate::machine::{self, MachineConfig};
 use crate::{applog, rdp_args, secret, winapps_conf};
 
-/// The machine whose settings are saved, or why there is none.
-pub(crate) fn saved(app: &AppHandle) -> Result<MachineConfig, String> {
-    machine::load(app)?.ok_or_else(|| "There is no Windows machine yet".to_string())
+/// The saved machine `id`, or why there is none.
+pub(crate) fn saved(app: &AppHandle, id: &str) -> Result<MachineConfig, String> {
+    machine::load(app, id)?.ok_or_else(|| "There is no Windows machine yet".to_string())
 }
 
 #[derive(Debug, Serialize)]
@@ -39,10 +39,10 @@ struct VersionBody {
 
 /// Facts that do not change while the machine runs: asked once when it comes up.
 #[tauri::command]
-pub async fn machine_info(app: AppHandle) -> Result<MachineInfo, String> {
-    let cfg = saved(&app)?;
+pub async fn machine_info(app: AppHandle, machine: String) -> Result<MachineInfo, String> {
+    let cfg = saved(&app, &machine)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let runtime = Engine::new(cfg.engine).version();
+        let runtime = Engine::for_config(&cfg).version();
         let guest_version = guest::json::<VersionBody>(cfg.guest_port, &cfg.guest_token, "/version").ok().flatten().map(|v| v.version);
         let windows = guest::json::<WindowsInfo>(cfg.guest_port, &cfg.guest_token, "/windows").ok().flatten();
         let guest_current = crate::guest_update::is_current(&app, &cfg);
@@ -63,8 +63,8 @@ pub struct Live {
 
 /// The numbers that change: asked every few seconds while the machine runs.
 #[tauri::command]
-pub async fn machine_live(app: AppHandle) -> Result<Live, String> {
-    let cfg = saved(&app)?;
+pub async fn machine_live(app: AppHandle, machine: String) -> Result<Live, String> {
+    let cfg = saved(&app, &machine)?;
     let monitor_rdp = crate::settings::get_settings(app.clone()).rdp_monitoring;
     tauri::async_runtime::spawn_blocking(move || {
         if !guest::healthy(cfg.guest_port, &cfg.guest_token) {
@@ -88,17 +88,17 @@ pub async fn machine_live(app: AppHandle) -> Result<Live, String> {
 
 /// The last lines the container printed (Windows setup and boot messages).
 #[tauri::command]
-pub async fn container_log(app: AppHandle, lines: Option<usize>) -> Result<String, String> {
+pub async fn container_log(app: AppHandle, machine: String, lines: Option<usize>) -> Result<String, String> {
     let n = lines.unwrap_or(400).clamp(1, 5000);
-    tauri::async_runtime::spawn_blocking(move || Engine::for_app(&app).logs_tail(n)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || Engine::for_machine(&app, &machine).logs_tail(n)).await.map_err(|e| e.to_string())
 }
 
 /// Sets Windows' clock to this computer's time. A Windows machine that was
 /// paused or whose host slept keeps the old time. `Ok(false)` for a guest
 /// service from before this existed.
 #[tauri::command]
-pub async fn sync_clock(app: AppHandle) -> Result<bool, String> {
-    let cfg = saved(&app)?;
+pub async fn sync_clock(app: AppHandle, machine: String) -> Result<bool, String> {
+    let cfg = saved(&app, &machine)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
         guest::post(cfg.guest_port, &cfg.guest_token, "/time/sync", &format!("{{\"unix\": {now}}}"))
@@ -201,33 +201,41 @@ pub(crate) fn spawn_freerdp_status(
     Ok(())
 }
 
-/// The Windows password for signing in: from the keyring, or winapps.conf.
-pub(crate) fn password_for(cfg: &MachineConfig) -> Result<String, String> {
+/// The Windows password for signing in: from the keyring, or from the private
+/// file kept for the machine, or (for the first machine, which an earlier
+/// version made without such a file) from winapps.conf.
+pub(crate) fn password_for(app: &AppHandle, cfg: &MachineConfig) -> Result<String, String> {
     if cfg.keyring {
-        secret::lookup(&cfg.username)
-    } else {
-        winapps_conf::password()
+        return secret::lookup(&cfg.keyring_account());
     }
+    if let Some(password) = secret::file_lookup(&machine::machine_dir(app, &cfg.id)?) {
+        return Ok(password);
+    }
+    if cfg.id == machine::FIRST_ID {
+        return winapps_conf::password();
+    }
+    Err("No Windows password is saved for this machine".to_string())
 }
 
 /// Opens the whole Windows desktop in a Remote Desktop window.
 #[tauri::command]
-pub async fn open_desktop(app: AppHandle) -> Result<(), String> {
-    let cfg = saved(&app)?;
+pub async fn open_desktop(app: AppHandle, machine: String) -> Result<(), String> {
+    let cfg = saved(&app, &machine)?;
+    let name = cfg.name.clone();
     let settings = crate::settings::get_settings(app.clone());
     let result = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         move || {
             let launcher = checks::find_freerdp()?;
-            let text = rdp_args::apply(&desktop_arguments(&cfg, &password_for(&cfg)?)?, &settings, true)?;
+            let text = rdp_args::apply(&desktop_arguments(&cfg, &password_for(&app, &cfg)?)?, &settings, true)?;
             spawn_freerdp(&launcher, &text, move |end| applog::record(&app, &end))
         }
     })
     .await
     .map_err(|e| e.to_string())?;
     match &result {
-        Ok(()) => applog::record(&app, "Opened the Windows desktop"),
-        Err(e) => applog::record(&app, &format!("Could not open the Windows desktop: {e}")),
+        Ok(()) => applog::record(&app, &format!("Opened the desktop of {name}")),
+        Err(e) => applog::record(&app, &format!("Could not open the desktop of {name}: {e}")),
     }
     result
 }

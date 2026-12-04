@@ -20,6 +20,12 @@ export interface InstalledEngine {
 }
 
 export interface MachineConfig {
+  /** Tells the machines apart. */
+  id: string;
+  /** What the machine is called in the window. */
+  name: string;
+  /** The container's name, which the person types to confirm removing the machine. */
+  container: string;
   engine: EngineId;
   edition: string;
   language: string;
@@ -77,6 +83,8 @@ export interface InstallStep {
 }
 
 export interface InstallStatus {
+  /** The id of the machine being installed (or that was, for a finished or failed install). */
+  machine: string | null;
   running: boolean;
   done: boolean;
   error: string | null;
@@ -207,13 +215,28 @@ export interface AppUpdate {
 
 export type MachineAction = "start" | "stop" | "restart" | "pause" | "unpause";
 
+/**
+ * The machine the pages work with: the id of one machine, or "" when there is
+ * none. Every call below that is about a machine uses it, read at the moment
+ * of the call (a call that must stay with one machine, even if another is
+ * picked while it runs, is given that machine's id).
+ */
+let picked = "";
+
+export const selectedMachine = (): string => picked;
+
+export function setSelectedMachine(id: string) {
+  picked = id;
+}
+
 export const api = {
-  machineStatus: () => invoke<MachineStatus>("machine_status"),
-  machineConfig: () => invoke<MachineConfig | null>("get_machine_config"),
+  machineStatus: (machine = picked) => invoke<MachineStatus>("machine_status", { machine }),
+  machines: () => invoke<MachineConfig[]>("list_machines"),
+  machineConfig: (machine = picked) => invoke<MachineConfig | null>("get_machine_config", { machine }),
   defaultMachineConfig: () => invoke<MachineConfig>("default_machine_config"),
   setupOptions: () => invoke<SetupOptions>("setup_options"),
   validateMachineConfig: (config: MachineConfig) => invoke<void>("validate_machine_config", { config }),
-  machineAction: (action: MachineAction) => invoke<void>(`machine_${action}`),
+  machineAction: (action: MachineAction, machine = picked) => invoke<void>(`machine_${action}`, { machine }),
   runChecks: (installDir: string | null, engine: EngineId | null) => invoke<Check[]>("run_checks", { installDir, engine }),
   containerEngines: () => invoke<InstalledEngine[]>("container_engines"),
   checkInstallDir: (dir: string) => invoke<void>("check_install_dir", { dir }),
@@ -221,40 +244,40 @@ export const api = {
   installStatus: () => invoke<InstallStatus>("install_status"),
   installCancel: () => invoke<void>("install_cancel"),
   installReset: () => invoke<void>("install_reset"),
-  openBrowserView: () => invoke<void>("open_browser_view"),
-  openDesktop: () => invoke<void>("open_desktop"),
-  machineInfo: () => invoke<MachineInfo>("machine_info"),
-  machineLive: () => invoke<Live>("machine_live"),
-  syncClock: () => invoke<boolean>("sync_clock"),
-  appsLoad: () => invoke<AppsView>("apps_load"),
-  appsRefresh: () => invoke<AppsView>("apps_refresh"),
-  appLaunch: (id: string) => invoke<void>("app_launch", { id }),
+  openBrowserView: (machine = picked) => invoke<void>("open_browser_view", { machine }),
+  openDesktop: () => invoke<void>("open_desktop", { machine: picked }),
+  machineInfo: (machine = picked) => invoke<MachineInfo>("machine_info", { machine }),
+  machineLive: (machine = picked) => invoke<Live>("machine_live", { machine }),
+  syncClock: (machine = picked) => invoke<boolean>("sync_clock", { machine }),
+  appsLoad: (machine = picked) => invoke<AppsView>("apps_load", { machine }),
+  appsRefresh: (machine = picked) => invoke<AppsView>("apps_refresh", { machine }),
+  appLaunch: (id: string, machine = picked) => invoke<void>("app_launch", { machine, id }),
   appSetFavourite: (id: string, favourite: boolean) => invoke<void>("app_set_favourite", { id, favourite }),
-  customAppSave: (input: CustomAppInput) => invoke<AppsView>("custom_app_save", { input }),
-  customAppRemove: (id: string) => invoke<AppsView>("custom_app_remove", { id }),
+  customAppSave: (input: CustomAppInput) => invoke<AppsView>("custom_app_save", { machine: picked, input }),
+  customAppRemove: (id: string) => invoke<AppsView>("custom_app_remove", { machine: picked, id }),
   appIconFromFile: (path: string) => invoke<string>("app_icon_from_file", { path }),
-  appIconFromWindows: (path: string) => invoke<string | null>("app_icon_from_windows", { path }),
-  containerLog: (lines: number) => invoke<string>("container_log", { lines }),
+  appIconFromWindows: (path: string) => invoke<string | null>("app_icon_from_windows", { machine: picked, path }),
+  containerLog: (lines: number) => invoke<string>("container_log", { machine: picked, lines }),
   appLog: () => invoke<string>("get_app_log"),
-  machineChange: (change: MachineChange) => invoke<void>("machine_change", { change }),
+  machineChange: (change: MachineChange, machine = picked) => invoke<void>("machine_change", { machine, change }),
   smartcardService: () => invoke<boolean>("smartcard_service"),
   hostResources: () => invoke<HostResources>("host_resources"),
-  usbList: () => invoke<UsbView>("usb_list"),
-  usbSet: (row: { vendor_id: number; product_id: number; name: string }, on: boolean) =>
-    invoke<void>("usb_set", { vendorId: row.vendor_id, productId: row.product_id, name: row.name, on }),
+  usbList: (machine = picked) => invoke<UsbView>("usb_list", { machine }),
+  usbSet: (row: { vendor_id: number; product_id: number; name: string }, on: boolean, machine = picked) =>
+    invoke<void>("usb_set", { machine, vendorId: row.vendor_id, productId: row.product_id, name: row.name, on }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (on: boolean) => invoke<void>("set_autostart", { on }),
   winappsConf: () => invoke<WinappsConf>("get_winapps_conf"),
-  previewWinappsSync: () => invoke<Change[]>("preview_winapps_sync"),
-  machineRemove: (deleteData: boolean) => invoke<void>("machine_remove", { deleteData }),
-  guestUpdate: () => invoke<GuestUpdateResult>("guest_update"),
-  guestUpdateFiles: () => invoke<ManualGuestUpdate>("guest_update_files"),
+  previewWinappsSync: (machine = picked) => invoke<Change[]>("preview_winapps_sync", { machine }),
+  machineRemove: (deleteData: boolean, machine = picked) => invoke<void>("machine_remove", { machine, deleteData }),
+  guestUpdate: () => invoke<GuestUpdateResult>("guest_update", { machine: picked }),
+  guestUpdateFiles: () => invoke<ManualGuestUpdate>("guest_update_files", { machine: picked }),
   appVersion: () => invoke<string>("app_version"),
   checkUpdate: () => invoke<AppUpdate | null>("check_update"),
   installUpdate: (version: string) => invoke<void>("install_update", { version }),
   cancelUpdate: () => invoke<void>("cancel_update"),
   openProjectPage: (url: string) => invoke<void>("open_project_page", { url }),
-  syncWinappsConf: () => invoke<Change[]>("sync_winapps_conf"),
+  syncWinappsConf: (machine = picked) => invoke<Change[]>("sync_winapps_conf", { machine }),
 };
 
 /** An error from the Rust side is a plain string. */

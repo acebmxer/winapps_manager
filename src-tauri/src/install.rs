@@ -1,12 +1,13 @@
-//! Installs the Windows machine: the work behind the wizard's last step.
+//! Installs a Windows machine: the work behind the wizard's last step.
 //!
 //! It runs on its own thread and keeps a status (a list of steps and the
 //! latest log lines) that the window reads once a second. Steps:
 //! download the container image, prepare the folders and OEM files, create and
 //! start the container, wait while Windows installs itself, wait for the guest
-//! service inside Windows to answer, then keep the settings, the password and
-//! winapps.conf. The machine counts as installed only when the guest service
-//! answers with the machine's own token.
+//! service inside Windows to answer, then keep the settings and the password
+//! (and, for the only machine, winapps.conf). The machine counts as installed
+//! only when the guest service answers with the machine's own token. One
+//! install runs at a time; the machines that exist already are not touched.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +48,8 @@ pub struct Step {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InstallStatus {
+    /// The id of the machine being installed (or that was, for a finished or failed install).
+    pub machine: Option<String>,
     /// An install is in progress.
     pub running: bool,
     /// The last install finished without error.
@@ -66,17 +69,25 @@ const STEPS: [(&str, &str); 7] = [
     ("start", "Start the container"),
     ("windows", "Install Windows and the WinApps service in it"),
     ("unmount", "Remove the ISO file from the container"),
-    ("finish", "Save the settings, password and winapps.conf"),
+    ("finish", "Save the settings and the password"),
 ];
 
 impl InstallStatus {
     fn idle() -> Self {
-        InstallStatus { running: false, done: false, error: None, steps: Vec::new(), log: Vec::new(), browser_url: None }
+        InstallStatus { machine: None, running: false, done: false, error: None, steps: Vec::new(), log: Vec::new(), browser_url: None }
     }
 
-    fn started() -> Self {
+    fn started(machine: &str) -> Self {
         let steps = STEPS.iter().map(|(id, title)| Step { id, title, state: StepState::Waiting, detail: String::new() }).collect();
-        InstallStatus { running: true, done: false, error: None, steps, log: Vec::new(), browser_url: None }
+        InstallStatus {
+            machine: Some(machine.to_string()),
+            running: true,
+            done: false,
+            error: None,
+            steps,
+            log: Vec::new(),
+            browser_url: None,
+        }
     }
 }
 
@@ -111,6 +122,11 @@ fn log_line(line: &str) {
 
 fn cancelled() -> bool {
     CANCEL.load(Ordering::SeqCst)
+}
+
+/// Whether the machine `id` is being installed right now.
+pub fn installing(id: &str) -> bool {
+    with_status(|s| s.running && s.machine.as_deref() == Some(id))
 }
 
 /// What the wizard collected.
@@ -150,7 +166,7 @@ pub trait World {
     fn engine(&self) -> &Engine;
     fn guest_exe(&self) -> Result<PathBuf, String>;
     fn guest_healthy(&self, port: u16, token: &str) -> bool;
-    /// Saves the settings, the password and winapps.conf.
+    /// Saves the settings and the password, and winapps.conf when this is the only machine.
     fn keep(&self, config: &MachineConfig, password: &str) -> Result<String, String>;
     fn sleep(&self, d: Duration);
     /// How long to wait for Windows before giving up.
@@ -301,22 +317,32 @@ impl World for Real {
         guest::healthy(port, token)
     }
 
-    /// Saves the machine, puts the password in the keyring (or in winapps.conf
-    /// when there is no keyring) and updates winapps.conf.
+    /// Saves the machine and puts its password in the keyring (or, when there
+    /// is no keyring, in a file in the machine's own folder that only the person
+    /// can read). winapps.conf describes one machine, so it is updated only
+    /// when this is the first one; a later machine leaves it as it is.
     fn keep(&self, config: &MachineConfig, password: &str) -> Result<String, String> {
         let mut config = config.clone();
-        let note = match secret::available().and_then(|_| secret::store(&config.username, password)) {
+        let mut note = match secret::available().and_then(|_| secret::store(&config.keyring_account(), password)) {
             Ok(()) => {
                 config.keyring = true;
                 "Password saved in the desktop keyring".to_string()
             }
-            Err(why) => format!("{why}; the password is kept in winapps.conf instead"),
+            Err(why) => {
+                secret::file_store(&machine::machine_dir(&self.app, &config.id)?, password)?;
+                format!("{why}; the password is kept in a file that only you can read instead")
+            }
         };
+        let others = machine::list(&self.app)?.into_iter().filter(|m| m.id != config.id).count();
         machine::store(&self.app, &config)?;
-        let program = secret::own_program();
-        winapps_conf::sync(&config, &program)?;
-        if !config.keyring {
-            winapps_conf::set_password(password)?;
+        if others == 0 {
+            winapps_conf::sync(&config, &secret::own_program())?;
+            if !config.keyring {
+                winapps_conf::set_password(password)?;
+            }
+            note.push_str("; winapps.conf points at this machine");
+        } else {
+            note.push_str("; winapps.conf was left as it is (Settings → WinApps can point it at this machine)");
         }
         Ok(note)
     }
@@ -340,29 +366,27 @@ fn finish(result: Result<(), String>) {
     });
 }
 
-/// Starts an install on its own thread. Only one runs at a time, and not while
-/// a machine exists.
+/// Starts an install on its own thread. Only one runs at a time. The machine
+/// must not clash with one that exists (id, name, install folder, ports).
 #[tauri::command]
 pub fn install_start(app: AppHandle, config: MachineConfig, password: String, iso: Option<String>) -> Result<(), String> {
     let plan = Plan { config, password, iso: iso.map(PathBuf::from) };
     plan.validate()?;
-    if machine::load(&app)?.is_some() {
-        return Err("There is already a Windows machine. Remove it first to set up another.".to_string());
-    }
+    machine::check_new(&machine::list(&app)?, &plan.config)?;
     {
         let mut guard = STATUS.lock().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().is_some_and(|s| s.running) {
             return Err("An install is already running".to_string());
         }
-        *guard = Some(InstallStatus::started());
+        *guard = Some(InstallStatus::started(&plan.config.id));
     }
     CANCEL.store(false, Ordering::SeqCst);
     std::thread::spawn(move || {
-        let world = Real { app, engine: Engine::new(plan.config.engine) };
+        let world = Real { app, engine: Engine::for_config(&plan.config) };
         let result = run(&world, &plan);
         match &result {
-            Ok(()) => crate::applog::record(&world.app, "Install finished: Windows is ready"),
-            Err(e) => crate::applog::record(&world.app, &format!("Install stopped: {e}")),
+            Ok(()) => crate::applog::record(&world.app, &format!("Install finished: {} is ready", plan.config.name)),
+            Err(e) => crate::applog::record(&world.app, &format!("Install of {} stopped: {e}", plan.config.name)),
         }
         if let Err(e) = &result {
             if cancelled() {
@@ -389,13 +413,15 @@ pub fn install_cancel() {
     CANCEL.store(true, Ordering::SeqCst);
 }
 
-/// Opens the browser view of the machine (its screen) in the desktop's browser:
-/// the address of the install in progress, else of the saved machine.
+/// Opens the browser view of the machine `machine` (its screen) in the desktop's
+/// browser: the address of the install in progress when that is this machine,
+/// else of the saved machine.
 #[tauri::command]
-pub fn open_browser_view(app: AppHandle) -> Result<(), String> {
-    let url = match with_status(|s| s.browser_url.clone()) {
+pub fn open_browser_view(app: AppHandle, machine: String) -> Result<(), String> {
+    let installing_url = with_status(|s| if s.machine.as_deref() == Some(machine.as_str()) { s.browser_url.clone() } else { None });
+    let url = match installing_url {
         Some(url) => url,
-        None => machine::browser_url(machine::load(&app)?.ok_or("There is no Windows machine yet")?.web_port),
+        None => machine::browser_url(machine::load(&app, &machine)?.ok_or("There is no Windows machine yet")?.web_port),
     };
     std::process::Command::new("xdg-open")
         .arg(&url)
@@ -423,10 +449,18 @@ pub fn install_reset() {
     });
 }
 
-/// Whether the folder can hold the machine: it exists as a folder or can be made, and is empty or ours.
+/// Whether the folder can hold a new machine: no other machine uses it, it
+/// exists as a folder or can be made, and it is empty or ours.
 #[tauri::command]
-pub fn check_install_dir(dir: String) -> Result<(), String> {
-    let path = Path::new(&dir);
+pub fn check_install_dir(app: AppHandle, dir: String) -> Result<(), String> {
+    check_dir(&machine::list(&app)?, &dir)
+}
+
+fn check_dir(machines: &[MachineConfig], dir: &str) -> Result<(), String> {
+    if let Some(other) = machines.iter().find(|m| machine::folders_clash(&m.install_dir, dir)) {
+        return Err(format!("{} already uses that folder for its Windows disk. Choose another folder.", other.name));
+    }
+    let path = Path::new(dir);
     if !path.is_absolute() {
         return Err("The install folder must be a full path".to_string());
     }
@@ -493,14 +527,25 @@ mod tests {
     fn install_folders_are_checked() {
         let dir = std::env::temp_dir().join(format!("wam-folder-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(check_install_dir("relative".into()).is_err());
-        assert!(check_install_dir(dir.display().to_string()).is_ok());
+        let ok = |d: &Path| check_dir(&[], &d.display().to_string());
+        assert!(check_dir(&[], "relative").is_err());
+        assert!(ok(&dir).is_ok());
         std::fs::create_dir_all(dir.join("storage")).unwrap();
-        assert!(check_install_dir(dir.display().to_string()).is_ok());
+        assert!(ok(&dir).is_ok());
         std::fs::write(dir.join("notes.txt"), "x").unwrap();
-        assert!(check_install_dir(dir.display().to_string()).unwrap_err().contains("other files"));
-        assert!(check_install_dir(dir.join("notes.txt").display().to_string()).unwrap_err().contains("file"));
+        assert!(ok(&dir).unwrap_err().contains("other files"));
+        assert!(ok(&dir.join("notes.txt")).unwrap_err().contains("file"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_another_machine_uses_is_refused() {
+        let dir = std::env::temp_dir().join(format!("wam-folder-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let other = MachineConfig { install_dir: dir.display().to_string(), ..MachineConfig::default_for("/x") };
+        let message = check_dir(std::slice::from_ref(&other), &format!("{}/", dir.display())).unwrap_err();
+        assert!(message.contains(&other.name) && message.contains("Choose another folder"), "{message}");
+        assert!(check_dir(&[other], &dir.join("second").display().to_string()).is_ok());
     }
 
     /// A pretend `podman` for the whole flow: remembers what it was asked,
@@ -581,7 +626,7 @@ mod tests {
     }
 
     fn start_fresh() {
-        *STATUS.lock().unwrap() = Some(InstallStatus::started());
+        *STATUS.lock().unwrap() = Some(InstallStatus::started(machine::FIRST_ID));
         CANCEL.store(false, Ordering::SeqCst);
     }
 

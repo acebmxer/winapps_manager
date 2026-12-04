@@ -1,7 +1,7 @@
 // What the running machine reports every few seconds (CPU, memory, disk, whether
 // the WinApps service answers, whether someone is signed in), kept as a short
 // history for the charts, plus a list of what happened and when.
-import { api, errorText, type Live, type MachineInfo, type MachineState, type Metrics } from "./api";
+import { api, errorText, selectedMachine, type Live, type MachineInfo, type MachineState, type Metrics } from "./api";
 
 export interface Sample {
   cpu: number;
@@ -48,6 +48,16 @@ export function reloadInfo() {
   info = null;
 }
 
+/** Forgets what was read about the machine that was shown, when another one is picked. */
+export function resetLive() {
+  live = null;
+  info = null;
+  history = [];
+  events = [];
+  lastState = null;
+  outdatedOffered = false;
+}
+
 export function note(text: string) {
   events = [{ time: new Date(), text }, ...events].slice(0, EVENTS_KEPT);
 }
@@ -81,12 +91,15 @@ function sample(m: Metrics): Sample {
 }
 
 async function pull() {
+  const id = selectedMachine();
   let next: Live;
   try {
-    next = await api.machineLive();
+    next = await api.machineLive(id);
   } catch {
     return;
   }
+  // Another machine was picked while this one was asked: its numbers are not the shown machine's.
+  if (id !== selectedMachine()) return;
   if (live !== null && next.guest_online !== live.guest_online) note(next.guest_online ? "The WinApps service answered" : "The WinApps service stopped answering");
   if (live !== null && next.rdp_connected !== null && live.rdp_connected !== null && next.rdp_connected !== live.rdp_connected) {
     note(next.rdp_connected ? "A Remote Desktop session connected" : "The Remote Desktop session ended");
@@ -96,11 +109,12 @@ async function pull() {
   if (next.metrics) history = [...history, sample(next.metrics)].slice(-HISTORY_SLOTS);
   if (next.guest_online && !info) {
     try {
-      info = await api.machineInfo();
+      const read = await api.machineInfo(id);
+      if (id === selectedMachine()) info = read;
     } catch (e) {
-      note(`Could not read the machine's details: ${errorText(e)}`);
+      if (id === selectedMachine()) note(`Could not read the machine's details: ${errorText(e)}`);
     }
-    if (info?.guest_current === false && !outdatedOffered) {
+    if (id === selectedMachine() && info?.guest_current === false && !outdatedOffered) {
       outdatedOffered = true;
       onOutdated();
     }
@@ -109,10 +123,12 @@ async function pull() {
 
 /** Sets Windows' clock from its time source, and says so. */
 export async function syncClock(reason: string) {
+  const id = selectedMachine();
   try {
-    if (await api.syncClock()) note(`The Windows clock was set (${reason})`);
+    const set = await api.syncClock(id);
+    if (set && id === selectedMachine()) note(`The Windows clock was set (${reason})`);
   } catch (e) {
-    note(`The Windows clock could not be set: ${errorText(e)}`);
+    if (id === selectedMachine()) note(`The Windows clock could not be set: ${errorText(e)}`);
   }
   onChange();
 }

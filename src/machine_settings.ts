@@ -1,5 +1,5 @@
 // Settings → Machine: CPU cores, memory and starting the machine at sign-in.
-import { api, errorText, type HostResources, type MachineConfig } from "./api";
+import { api, errorText, selectedMachine, type HostResources, type MachineConfig } from "./api";
 import { askChange } from "./machine_change";
 import { el, row } from "./ui";
 
@@ -39,9 +39,10 @@ function switchInput(id: string, on: boolean): HTMLInputElement {
 
 export async function renderMachineSettings() {
   const box = $("machine-settings");
+  const id = selectedMachine();
   let cfg: MachineConfig | null;
   try {
-    cfg = await api.machineConfig();
+    cfg = await api.machineConfig(id);
   } catch (e) {
     box.replaceChildren(row("Windows machine", errorText(e)));
     return;
@@ -71,7 +72,7 @@ export async function renderMachineSettings() {
       askChange(confirm, machine, { cpu_cores: Number(cpu.value), ram_gb: Number(ram.value) }, `Give Windows ${cpu.value} CPU cores and ${ram.value} GB of memory?`, () => void renderMachineSettings());
     });
     rows.push(
-      labelled("CPU cores", `Of ${host.threads} on this computer. Changing this makes the machine again`, cpu),
+      labelled("CPU cores", `Of ${host.threads} on this computer. Changing this makes ${machine.name} again`, cpu),
       labelled("Memory (GB)", `Of ${host.ram_gb} GB on this computer. At least 2; 4 or more is better`, ram),
     );
     const applyRow = el("div", "row");
@@ -94,8 +95,14 @@ export async function renderMachineSettings() {
       problem.hidden = false;
     }
   });
-  const start = labelled("Start with my session", "Starts the Windows machine when you sign in to your desktop. Nothing opens on screen", autostart);
+  const start = labelled(
+    "Start with my session",
+    "Starts the Windows machine that is picked at the top when you sign in to your desktop. Nothing opens on screen",
+    autostart,
+  );
   start.querySelector(".label")!.append(problem);
   rows.push(start);
+  // Another machine was picked while this was read: its own settings are being drawn.
+  if (id !== selectedMachine()) return;
   box.replaceChildren(...rows);
 }

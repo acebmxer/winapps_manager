@@ -2,7 +2,7 @@
 // (Start menu programs and Store apps) is read from Windows and kept on disk, so
 // it shows while Windows is off; custom apps the person added, favourites and how
 // often each app was opened are kept by the Rust side.
-import { api, errorText, type App, type AppsView } from "./api";
+import { api, errorText, selectedMachine, type App, type AppsView } from "./api";
 import { confirmRemove, openAppForm } from "./custom_app";
 import { machineExists, machineState, startMachine } from "./machine";
 import { iconFor } from "./icon";
@@ -307,18 +307,24 @@ function showProblem(text: string, action?: { label: string; run: () => void }) 
 
 async function refreshList() {
   if (busy) return;
+  const id = selectedMachine();
   busy = true;
   problem = null;
   note = "Reading the apps from Windows…";
   render();
   try {
-    view = await api.appsRefresh();
+    const next = await api.appsRefresh(id);
+    // Another machine was picked meanwhile: its page was reset, and this list is not its own.
+    if (id !== selectedMachine()) return;
+    view = next;
     note = "";
   } catch (e) {
+    if (id !== selectedMachine()) return;
     note = "";
     problem = { text: errorText(e) };
   } finally {
-    busy = false;
+    // After a pick the page was reset (and may be reading for the new machine): leave `busy` to that.
+    if (id === selectedMachine()) busy = false;
   }
   render();
 }
@@ -337,12 +343,15 @@ async function launch(app: App) {
   note = `Opening ${app.name}…`;
   renderProblem();
   renderNote();
+  const id = selectedMachine();
   try {
-    await api.appLaunch(app.id);
+    await api.appLaunch(app.id, id);
+    if (id !== selectedMachine()) return;
     const before = view.usage[app.id];
     view.usage[app.id] = { count: (before?.count ?? 0) + 1, last: Math.floor(Date.now() / 1000) };
     note = "";
   } catch (e) {
+    if (id !== selectedMachine()) return;
     note = "";
     problem = { text: errorText(e) };
   }
@@ -483,15 +492,31 @@ function maybeRead() {
 }
 
 export async function openApps() {
+  const id = selectedMachine();
   try {
-    view = await api.appsLoad();
+    const next = await api.appsLoad(id);
+    if (id !== selectedMachine()) return;
+    view = next;
   } catch (e) {
+    if (id !== selectedMachine()) return;
     problem = { text: errorText(e) };
   }
   loaded = true;
   render();
   maybeRead();
   $<HTMLInputElement>("apps-search").focus();
+}
+
+/** Forgets the list shown, when another machine is picked: each machine has its own. */
+export function resetApps() {
+  view = { apps: [], fetched_at: 0, favourites: [], usage: {} };
+  loaded = false;
+  autoAsked = false;
+  busy = false;
+  problem = null;
+  note = "";
+  highlight = null;
+  render();
 }
 
 export function startAppsPage() {

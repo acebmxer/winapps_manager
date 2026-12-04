@@ -1,9 +1,11 @@
-//! The Windows machine's settings, and how they turn into the container.
+//! The Windows machines' settings, and how they turn into containers.
 //!
-//! The machine runs the `dockur/windows` image (Windows in QEMU with KVM) in
+//! A machine runs the `dockur/windows` image (Windows in QEMU with KVM) in
 //! one container, made by Podman or Docker (the person picks when it is set
-//! up). Its settings are kept in `machine.json` in the app config directory;
-//! the container is created from them with `create` (see `engine.rs`). The
+//! up). There can be several machines. Each one has an id and its own folder,
+//! `machines/<id>/`, in the app config directory; its settings are in
+//! `machine.json` there, and the list of apps read from it in `apps.json`. The
+//! container is created from the settings with `create` (see `engine.rs`). The
 //! Windows password is not part of the settings: it is handed to the program
 //! through the environment when the container is created, so it is not on a
 //! command line and not in `machine.json`.
@@ -21,8 +23,56 @@ use crate::settings::{config_dir, write_private};
 /// already works. Raise it deliberately, after testing.
 pub const IMAGE: &str = "ghcr.io/dockur/windows:6.06";
 
-/// The container's name. It is also how this app finds its own machine.
+/// The id of the first machine, which is also the id of every machine made
+/// before there could be more than one.
+pub const FIRST_ID: &str = "main";
+
+/// The name of the first machine's container (every machine made before there
+/// could be more than one has it). It is also how this app finds its machine.
 pub const CONTAINER: &str = "winapps-manager";
+
+/// The longest a machine's name can be.
+const MAX_NAME_CHARS: usize = 40;
+
+/// The container's name for the machine with this id: the first machine keeps
+/// the name every earlier machine has, the others get their id added.
+pub fn container_name(id: &str) -> String {
+    if id == FIRST_ID {
+        CONTAINER.to_string()
+    } else {
+        format!("{CONTAINER}-{id}")
+    }
+}
+
+/// An id is 1 to 16 lower-case letters and digits: it goes into a folder name,
+/// a container name and a keyring entry.
+pub fn is_valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 16 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// The id for a new machine: the first machine's id while no machine has it,
+/// else a random one that no machine has.
+pub fn new_id(taken: &[MachineConfig]) -> Result<String, String> {
+    let is_taken = |id: &str| taken.iter().any(|m| m.id == id);
+    if !is_taken(FIRST_ID) {
+        return Ok(FIRST_ID.to_string());
+    }
+    for _ in 0..20 {
+        let id = format!("m{}", &crate::oem::new_token()?[..6]);
+        if !is_taken(&id) {
+            return Ok(id);
+        }
+    }
+    Err("Could not find a free id for the new machine".to_string())
+}
+
+/// What a machine is called until the person names it: its Windows edition.
+pub fn default_name(edition: &str) -> String {
+    if edition == CUSTOM_EDITION {
+        return "Windows (own ISO file)".to_string();
+    }
+    EDITION_NAMES.iter().find(|(id, _)| *id == edition).map_or_else(|| "Windows".to_string(), |(_, name)| (*name).to_string())
+}
 
 /// Marks a container as made by this app. The app never touches a container
 /// with the same name that does not carry it.
@@ -103,6 +153,16 @@ const PORT_TRIES: u16 = 200;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineConfig {
+    /// Tells the machines apart (see `is_valid_id`). A machine file from before
+    /// there could be several machines is the first machine.
+    #[serde(default = "first_id")]
+    pub id: String,
+    /// What the machine is called in the window.
+    #[serde(default)]
+    pub name: String,
+    /// The container's name, always `container_name(id)`.
+    #[serde(default = "first_container")]
+    pub container: String,
     /// The program that runs the container, chosen when the machine is made.
     /// A machine file from before the choice existed is a Podman machine.
     #[serde(default)]
@@ -144,11 +204,22 @@ pub struct MachineConfig {
     pub usb_devices: Vec<crate::usb::UsbPick>,
 }
 
+fn first_id() -> String {
+    FIRST_ID.to_string()
+}
+
+fn first_container() -> String {
+    CONTAINER.to_string()
+}
+
 impl MachineConfig {
-    /// Sensible starting values for a new machine in `install_dir`.
+    /// Sensible starting values for the first machine, in `install_dir`.
     pub fn default_for(install_dir: &str) -> Self {
         let threads = std::thread::available_parallelism().map_or(2, |n| n.get() as u32);
         MachineConfig {
+            id: first_id(),
+            name: default_name("11"),
+            container: first_container(),
             engine: EngineKind::default(),
             edition: "11".into(),
             language: "English".into(),
@@ -168,7 +239,37 @@ impl MachineConfig {
         }
     }
 
+    /// What the Windows password is kept under in the desktop keyring: the user
+    /// name for the first machine (as before there could be several), else the
+    /// user name and the id. A Windows user name cannot contain `@`, so one
+    /// machine's entry is never another's.
+    pub fn keyring_account(&self) -> String {
+        if self.id == FIRST_ID {
+            self.username.clone()
+        } else {
+            format!("{}@{}", self.username, self.id)
+        }
+    }
+
+    /// This machine with the id and name every machine has: a machine file from
+    /// before names existed gets its edition as its name.
+    fn completed(mut self) -> Self {
+        if self.name.trim().is_empty() {
+            self.name = default_name(&self.edition);
+        }
+        self
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        if !is_valid_id(&self.id) {
+            return Err(format!("Not a valid machine id: {}", self.id));
+        }
+        if self.container != container_name(&self.id) {
+            return Err(format!("The container of machine {} must be named {}", self.id, container_name(&self.id)));
+        }
+        if self.name.trim().is_empty() || self.name.chars().count() > MAX_NAME_CHARS || self.name.chars().any(char::is_control) {
+            return Err(format!("The machine's name must be 1 to {MAX_NAME_CHARS} characters"));
+        }
         if !is_edition(&self.edition) {
             return Err(format!("Unknown Windows edition: {}", self.edition));
         }
@@ -230,7 +331,7 @@ impl MachineConfig {
         let dir = self.install_dir.trim_end_matches('/');
         let mut args: Vec<String> = [
             "--name",
-            CONTAINER,
+            &self.container,
             "--label",
             LABEL,
             // KVM for speed, the TUN device and NET_ADMIN for the machine's own network inside the container.
@@ -341,7 +442,8 @@ fn default_username() -> String {
     }
 }
 
-/// `$XDG_DATA_HOME/winapps-manager`, else `~/.local/share/winapps-manager`.
+/// `$XDG_DATA_HOME/winapps-manager`, else `~/.local/share/winapps-manager`: the
+/// first machine's install folder.
 pub fn default_install_dir() -> Result<PathBuf, String> {
     let base = match std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
         Some(dir) => dir,
@@ -352,35 +454,118 @@ pub fn default_install_dir() -> Result<PathBuf, String> {
     Ok(base.join("winapps-manager"))
 }
 
+/// The install folder offered for the machine with this id: the first machine's
+/// folder, or a folder next to it with the id added.
+pub fn install_dir_for(id: &str) -> Result<PathBuf, String> {
+    let first = default_install_dir()?;
+    if id == FIRST_ID {
+        return Ok(first);
+    }
+    let parent = first.parent().ok_or("Cannot find the folder for the install")?;
+    Ok(parent.join(container_name(id)))
+}
+
 fn port_is_free(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok() && UdpSocket::bind(("127.0.0.1", port)).is_ok()
 }
 
-/// The first port from `from` that nothing on this computer is using.
-fn free_port(from: u16, skip: Option<u16>) -> Option<u16> {
-    (from..from.saturating_add(PORT_TRIES)).find(|p| Some(*p) != skip && port_is_free(*p))
+/// The first port from `from` that nothing on this computer is using and that is not in `skip`.
+fn free_port(from: u16, skip: &[u16]) -> Option<u16> {
+    (from..from.saturating_add(PORT_TRIES)).find(|p| !skip.contains(p) && port_is_free(*p))
+}
+
+/// The ports the machines in `machines` use. A machine that is stopped does not
+/// hold its ports, so they are not free to take: it would not start any more.
+pub fn used_ports(machines: &[MachineConfig]) -> Vec<u16> {
+    machines.iter().flat_map(|m| [m.rdp_port, m.web_port, m.guest_port]).collect()
 }
 
 /// Three free ports on 127.0.0.1 (Remote Desktop, browser view, guest service),
-/// so the machine's ports are not shared with another Windows machine or any
-/// other program.
-pub fn pick_ports() -> Result<(u16, u16, u16), String> {
-    let rdp = free_port(FIRST_PORT, None).ok_or("No free port for Remote Desktop")?;
-    let web = free_port(rdp + 1, Some(rdp)).ok_or("No free port for the browser view")?;
-    let guest = free_port(web + 1, Some(web)).ok_or("No free port for the guest service")?;
+/// so the machine's ports are not shared with another Windows machine (running
+/// or not) or any other program. `used` are the ports the other machines have.
+pub fn pick_ports(used: &[u16]) -> Result<(u16, u16, u16), String> {
+    let mut skip = used.to_vec();
+    let mut next = |what: &str, from: u16| -> Result<u16, String> {
+        let port = free_port(from, &skip).ok_or_else(|| format!("No free port for {what}"))?;
+        skip.push(port);
+        Ok(port)
+    };
+    let rdp = next("Remote Desktop", FIRST_PORT)?;
+    let web = next("the browser view", rdp + 1)?;
+    let guest = next("the guest service", web + 1)?;
     Ok((rdp, web, guest))
 }
 
-fn config_file(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(config_dir(app)?.join("machine.json"))
+/// Whether two install folders would share files: the same folder, or one
+/// inside the disk or setup folder of the other (deleting that machine's disk
+/// would take the other machine with it).
+pub fn folders_clash(a: &str, b: &str) -> bool {
+    let (a, b) = (Path::new(a.trim_end_matches('/')), Path::new(b.trim_end_matches('/')));
+    let inside_own = |outer: &Path, inner: &Path| ["storage", "oem"].iter().any(|d| inner.starts_with(outer.join(d)));
+    a == b || inside_own(a, b) || inside_own(b, a)
 }
 
-pub fn load(app: &AppHandle) -> Result<Option<MachineConfig>, String> {
-    let file = config_file(app)?;
-    match std::fs::read_to_string(&file) {
+/// Fails when `new` cannot be added next to the machines in `others`: another
+/// machine has its id, name, install folder or a port. Two machines in one
+/// install folder would share one Windows disk.
+pub fn check_new(others: &[MachineConfig], new: &MachineConfig) -> Result<(), String> {
+    new.validate()?;
+    if let Some(other) = others.iter().find(|m| m.id == new.id) {
+        return Err(format!("There is already a Windows machine with the id {}: {}", other.id, other.name));
+    }
+    if let Some(other) = others.iter().find(|m| m.name.trim().to_lowercase() == new.name.trim().to_lowercase()) {
+        return Err(format!("There is already a Windows machine called {}. Choose another name.", other.name));
+    }
+    if let Some(other) = others.iter().find(|m| folders_clash(&m.install_dir, &new.install_dir)) {
+        return Err(format!("{} already uses that install folder. Choose another folder.", other.name));
+    }
+    let used = used_ports(others);
+    if [new.rdp_port, new.web_port, new.guest_port].iter().any(|p| used.contains(p)) {
+        return Err("Another Windows machine already uses one of these ports. Go back and set up again to get free ones.".to_string());
+    }
+    Ok(())
+}
+
+// ---- Where the machines are kept ---------------------------------------------------
+//
+// The functions ending in `_in` take the app config directory, so they can be
+// tried on a temporary folder; the others find it from the app.
+
+/// What a machine from before there could be several was kept as, in the
+/// config directory, and where each file is kept now (in `machines/main/`).
+const MOVED_FILES: [&str; 2] = ["machine.json", "apps.json"];
+
+const MACHINE_FILE: &str = "machine.json";
+
+fn machines_dir_in(root: &Path) -> PathBuf {
+    root.join("machines")
+}
+
+/// The folder of one machine's own files (its settings, its list of apps).
+pub fn machine_dir_in(root: &Path, id: &str) -> PathBuf {
+    machines_dir_in(root).join(id)
+}
+
+/// Moves the files of a machine made before there could be several into its
+/// own folder. A file already there is never overwritten.
+fn migrate_in(root: &Path) -> Result<(), String> {
+    let dir = machine_dir_in(root, FIRST_ID);
+    for name in MOVED_FILES {
+        let (from, to) = (root.join(name), dir.join(name));
+        if from.is_file() && !to.exists() {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+            std::fs::rename(&from, &to).map_err(|e| format!("Could not move {} to {}: {e}", from.display(), to.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn read_machine(file: &Path) -> Result<Option<MachineConfig>, String> {
+    match std::fs::read_to_string(file) {
         Ok(text) => {
             let cfg: MachineConfig =
                 serde_json::from_str(&text).map_err(|e| format!("{} is not a valid machine file: {e}", file.display()))?;
+            let cfg = cfg.completed();
             cfg.validate()?;
             Ok(Some(cfg))
         }
@@ -389,28 +574,103 @@ pub fn load(app: &AppHandle) -> Result<Option<MachineConfig>, String> {
     }
 }
 
-pub fn store(app: &AppHandle, cfg: &MachineConfig) -> Result<(), String> {
-    cfg.validate()?;
-    let file = config_file(app)?;
-    let dir = file.parent().ok_or("Bad config path")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-    // Private: it holds the guest token.
-    write_private(&file, &serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?)
+/// Every machine, by name.
+pub fn list_in(root: &Path) -> Result<Vec<MachineConfig>, String> {
+    migrate_in(root)?;
+    let dir = machines_dir_in(root);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Could not read {}: {e}", dir.display())),
+    };
+    let mut machines = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let Some(id) = entry.file_name().to_str().map(String::from).filter(|id| is_valid_id(id)) else { continue };
+        if let Some(cfg) = read_machine(&entry.path().join(MACHINE_FILE))? {
+            if cfg.id != id {
+                return Err(format!("{} belongs to the machine {}, not {id}", entry.path().join(MACHINE_FILE).display(), cfg.id));
+            }
+            machines.push(cfg);
+        }
+    }
+    machines.sort_by_key(|m| (m.name.to_lowercase(), m.id.clone()));
+    Ok(machines)
 }
 
-pub fn forget(app: &AppHandle) -> Result<(), String> {
-    let file = config_file(app)?;
-    match std::fs::remove_file(&file) {
+/// The machine with this id; none when there is no such machine (or no id).
+pub fn load_in(root: &Path, id: &str) -> Result<Option<MachineConfig>, String> {
+    if !is_valid_id(id) {
+        return Ok(None);
+    }
+    migrate_in(root)?;
+    read_machine(&machine_dir_in(root, id).join(MACHINE_FILE))
+}
+
+pub fn store_in(root: &Path, cfg: &MachineConfig) -> Result<(), String> {
+    cfg.validate()?;
+    let dir = machine_dir_in(root, &cfg.id);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    // Private: it holds the guest token.
+    write_private(&dir.join(MACHINE_FILE), &serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?)
+}
+
+/// Forgets the machine: its settings, its list of apps and its saved password.
+pub fn forget_in(root: &Path, id: &str) -> Result<(), String> {
+    if !is_valid_id(id) {
+        return Ok(());
+    }
+    let dir = machine_dir_in(root, id);
+    match std::fs::remove_dir_all(&dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Could not remove {}: {e}", file.display())),
+        Err(e) => Err(format!("Could not remove {}: {e}", dir.display())),
     }
 }
 
-/// The saved machine, or `None` before one is set up.
+pub fn list(app: &AppHandle) -> Result<Vec<MachineConfig>, String> {
+    list_in(&config_dir(app)?)
+}
+
+pub fn load(app: &AppHandle, id: &str) -> Result<Option<MachineConfig>, String> {
+    load_in(&config_dir(app)?, id)
+}
+
+pub fn store(app: &AppHandle, cfg: &MachineConfig) -> Result<(), String> {
+    store_in(&config_dir(app)?, cfg)
+}
+
+pub fn forget(app: &AppHandle, id: &str) -> Result<(), String> {
+    forget_in(&config_dir(app)?, id)
+}
+
+/// The folder of one machine's own files.
+pub fn machine_dir(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    if !is_valid_id(id) {
+        return Err("There is no Windows machine yet".to_string());
+    }
+    Ok(machine_dir_in(&config_dir(app)?, id))
+}
+
+/// The machine the person picked in the window, or the first one when none was
+/// picked or the picked one is gone; none when there is no machine.
+pub fn selected(app: &AppHandle) -> Result<Option<MachineConfig>, String> {
+    let picked = crate::settings::get_settings(app.clone()).machine;
+    if let Some(cfg) = load(app, &picked)? {
+        return Ok(Some(cfg));
+    }
+    Ok(list(app)?.into_iter().next())
+}
+
+/// Every Windows machine, by name.
 #[tauri::command]
-pub fn get_machine_config(app: AppHandle) -> Result<Option<MachineConfig>, String> {
-    load(&app)
+pub fn list_machines(app: AppHandle) -> Result<Vec<MachineConfig>, String> {
+    list(&app)
+}
+
+/// One saved machine, or `None` when there is no machine with that id.
+#[tauri::command]
+pub fn get_machine_config(app: AppHandle, machine: String) -> Result<Option<MachineConfig>, String> {
+    load(&app, &machine)
 }
 
 #[derive(Serialize)]
@@ -443,13 +703,17 @@ pub fn validate_machine_config(config: MachineConfig) -> Result<(), String> {
     config.validate()
 }
 
-/// Starting values for a new machine: default folder, free ports.
+/// Starting values for a new machine: its id and name, a folder of its own,
+/// free ports.
 #[tauri::command]
-pub async fn default_machine_config() -> Result<MachineConfig, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let dir = default_install_dir()?;
-        let (rdp_port, web_port, guest_port) = pick_ports()?;
-        Ok(MachineConfig { rdp_port, web_port, guest_port, ..MachineConfig::default_for(&dir.display().to_string()) })
+pub async fn default_machine_config(app: AppHandle) -> Result<MachineConfig, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let others = list(&app)?;
+        let id = new_id(&others)?;
+        let dir = install_dir_for(&id)?;
+        let (rdp_port, web_port, guest_port) = pick_ports(&used_ports(&others))?;
+        let base = MachineConfig::default_for(&dir.display().to_string());
+        Ok(MachineConfig { container: container_name(&id), id, rdp_port, web_port, guest_port, ..base })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -461,6 +725,9 @@ mod tests {
 
     fn cfg() -> MachineConfig {
         MachineConfig {
+            id: FIRST_ID.into(),
+            name: "Windows 11 Pro".into(),
+            container: CONTAINER.into(),
             engine: EngineKind::Podman,
             edition: "11".into(),
             language: "English".into(),
@@ -524,6 +791,177 @@ mod tests {
         v.as_object_mut().unwrap().remove("usb_devices");
         let back: MachineConfig = serde_json::from_value(v).unwrap();
         assert!(!back.usb_passthrough && back.usb_devices.is_empty());
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wam-machines-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A second machine, with everything that must differ from `cfg()` changed.
+    fn second() -> MachineConfig {
+        MachineConfig {
+            id: "m1a2b3c".into(),
+            name: "Windows 10 Pro".into(),
+            container: container_name("m1a2b3c"),
+            edition: "10".into(),
+            install_dir: "/home/nick/.local/share/winapps-manager-m1a2b3c".into(),
+            rdp_port: 47403,
+            web_port: 47404,
+            guest_port: 47405,
+            ..cfg()
+        }
+    }
+
+    #[test]
+    fn the_first_machine_keeps_its_old_container_name_and_the_others_get_their_id() {
+        assert_eq!(container_name(FIRST_ID), "winapps-manager");
+        assert_eq!(container_name("m1a2b3c"), "winapps-manager-m1a2b3c");
+        assert_eq!(second().validate(), Ok(()));
+        assert!(MachineConfig { container: "winapps-manager".into(), ..second() }.validate().is_err());
+    }
+
+    #[test]
+    fn ids_are_short_lower_case_letters_and_digits() {
+        for good in ["main", "m1a2b3c", "a", "0123456789abcdef"] {
+            assert!(is_valid_id(good), "{good}");
+        }
+        for bad in ["", "Main", "a-b", "a/b", "..", "a b", "0123456789abcdefg"] {
+            assert!(!is_valid_id(bad), "{bad}");
+        }
+        assert!(MachineConfig { id: "../x".into(), container: "winapps-manager-../x".into(), ..cfg() }.validate().is_err());
+    }
+
+    #[test]
+    fn a_new_machine_gets_the_first_id_only_while_it_is_free() {
+        assert_eq!(new_id(&[]).unwrap(), FIRST_ID);
+        assert_eq!(new_id(&[second()]).unwrap(), FIRST_ID);
+        let id = new_id(&[cfg(), second()]).unwrap();
+        assert!(is_valid_id(&id) && id != FIRST_ID && id != "m1a2b3c", "{id}");
+    }
+
+    #[test]
+    fn names_are_checked() {
+        assert!(MachineConfig { name: "  ".into(), ..cfg() }.validate().is_err());
+        assert!(MachineConfig { name: "x".repeat(41), ..cfg() }.validate().is_err());
+        assert!(MachineConfig { name: "a\nb".into(), ..cfg() }.validate().is_err());
+        assert_eq!(default_name("11"), "Windows 11 Pro");
+        assert_eq!(default_name(CUSTOM_EDITION), "Windows (own ISO file)");
+    }
+
+    #[test]
+    fn a_machine_cannot_be_added_when_it_clashes_with_another() {
+        assert_eq!(check_new(&[cfg()], &second()), Ok(()));
+        let clash = |m: MachineConfig| check_new(&[cfg()], &m).unwrap_err();
+        assert!(clash(MachineConfig { id: FIRST_ID.into(), container: CONTAINER.into(), ..second() }).contains("id"));
+        assert!(clash(MachineConfig { name: " WINDOWS 11 pro ".into(), ..second() }).contains("called"));
+        assert!(clash(MachineConfig { install_dir: format!("{}/", cfg().install_dir), ..second() }).contains("install folder"));
+        assert!(clash(MachineConfig { web_port: cfg().rdp_port, ..second() }).contains("ports"));
+        assert!(clash(MachineConfig { edition: "nope".into(), ..second() }).contains("edition"));
+    }
+
+    #[test]
+    fn folders_that_would_share_files_clash() {
+        assert!(folders_clash("/data/a", "/data/a"));
+        assert!(folders_clash("/data/a", "/data/a/"));
+        assert!(folders_clash("/data/a", "/data/a/storage"));
+        assert!(folders_clash("/data/a/oem/x", "/data/a"));
+        assert!(!folders_clash("/data/a", "/data/a-2"));
+        assert!(!folders_clash("/data/a", "/data/a/second"), "next to its folders, not in them");
+        assert!(!folders_clash("/data/a", "/data/b"));
+        assert!(!folders_clash("/data/a/storage-2", "/data/a"));
+    }
+
+    #[test]
+    fn the_ports_of_a_stopped_machine_are_not_picked_again() {
+        let used = used_ports(&[cfg()]);
+        assert_eq!(used, [47400, 47401, 47402]);
+        let (rdp, web, guest) = pick_ports(&used).unwrap();
+        for port in [rdp, web, guest] {
+            assert!(!used.contains(&port), "{port}");
+        }
+        assert!(rdp != web && rdp != guest && web != guest);
+    }
+
+    #[test]
+    fn the_keyring_entry_of_the_first_machine_is_the_user_name_and_of_the_others_has_the_id() {
+        assert_eq!(cfg().keyring_account(), "nick");
+        assert_eq!(second().keyring_account(), "nick@m1a2b3c");
+        assert_ne!(
+            cfg().keyring_account(),
+            MachineConfig { id: "other".into(), container: container_name("other"), ..cfg() }.keyring_account()
+        );
+    }
+
+    #[test]
+    fn machines_are_kept_listed_by_name_and_forgotten_one_by_one() {
+        let root = temp_root("store");
+        assert_eq!(list_in(&root), Ok(Vec::new()));
+        assert_eq!(load_in(&root, FIRST_ID), Ok(None));
+        store_in(&root, &second()).unwrap();
+        store_in(&root, &cfg()).unwrap();
+        // "Windows 10 Pro" sorts before "Windows 11 Pro".
+        assert_eq!(list_in(&root).unwrap(), [second(), cfg()]);
+        assert_eq!(load_in(&root, "m1a2b3c").unwrap(), Some(second()));
+        assert_eq!(load_in(&root, "").unwrap(), None);
+        assert_eq!(load_in(&root, "../x").unwrap(), None);
+        std::fs::write(machine_dir_in(&root, FIRST_ID).join("apps.json"), "{}").unwrap();
+
+        forget_in(&root, FIRST_ID).unwrap();
+        assert_eq!(list_in(&root).unwrap(), [second()]);
+        assert!(!machine_dir_in(&root, FIRST_ID).exists(), "its list of apps goes with it");
+        forget_in(&root, FIRST_ID).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_machine_file_that_is_wrong_is_reported_and_not_skipped() {
+        let root = temp_root("bad");
+        store_in(&root, &cfg()).unwrap();
+        std::fs::create_dir_all(machine_dir_in(&root, "m1a2b3c")).unwrap();
+        std::fs::write(machine_dir_in(&root, "m1a2b3c").join(MACHINE_FILE), "not json").unwrap();
+        assert!(list_in(&root).unwrap_err().contains("not a valid machine file"));
+        // A folder without a machine in it is not a machine.
+        std::fs::write(machine_dir_in(&root, "m1a2b3c").join(MACHINE_FILE), serde_json::to_string(&second()).unwrap()).unwrap();
+        std::fs::create_dir_all(machine_dir_in(&root, "empty")).unwrap();
+        assert_eq!(list_in(&root).unwrap().len(), 2);
+        // A file in the folder of another id is not trusted.
+        std::fs::write(machine_dir_in(&root, "m1a2b3c").join(MACHINE_FILE), serde_json::to_string(&cfg()).unwrap()).unwrap();
+        assert!(list_in(&root).unwrap_err().contains("belongs to the machine main"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_machine_of_an_earlier_version_becomes_the_first_machine() {
+        let root = temp_root("migrate");
+        // What an earlier version kept: no id, name or container, and the apps next to it.
+        let mut old = serde_json::to_value(cfg()).unwrap();
+        for key in ["id", "name", "container"] {
+            old.as_object_mut().unwrap().remove(key);
+        }
+        std::fs::write(root.join("machine.json"), old.to_string()).unwrap();
+        std::fs::write(root.join("apps.json"), "{\"apps\": []}").unwrap();
+        std::fs::write(root.join("custom-apps.json"), "[]").unwrap();
+
+        assert_eq!(list_in(&root).unwrap(), [cfg()], "it is the first machine, named after its edition");
+        assert!(!root.join("machine.json").exists() && !root.join("apps.json").exists());
+        assert_eq!(std::fs::read_to_string(machine_dir_in(&root, FIRST_ID).join("apps.json")).unwrap(), "{\"apps\": []}");
+        assert!(root.join("custom-apps.json").exists(), "the person's own apps stay where they are");
+        // Run again: nothing changes and nothing is lost.
+        assert_eq!(list_in(&root).unwrap(), [cfg()]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_file_already_in_the_new_place_is_never_overwritten_by_an_old_one() {
+        let root = temp_root("keep-new");
+        store_in(&root, &cfg()).unwrap();
+        std::fs::write(root.join("machine.json"), "old stuff").unwrap();
+        assert_eq!(list_in(&root).unwrap(), [cfg()]);
+        assert_eq!(std::fs::read_to_string(root.join("machine.json")).unwrap(), "old stuff");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -649,9 +1087,9 @@ mod tests {
     fn a_taken_port_is_skipped() {
         let held = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let taken = held.local_addr().unwrap().port();
-        let found = free_port(taken, None).unwrap();
+        let found = free_port(taken, &[]).unwrap();
         assert_ne!(found, taken);
-        assert_ne!(free_port(found, Some(found)), Some(found));
+        assert_ne!(free_port(found, &[found]), Some(found));
     }
 
     #[test]

@@ -79,6 +79,7 @@ pub fn run() {
             accent::system_accent,
             checks::run_checks,
             checks::container_engines,
+            machine::list_machines,
             machine::get_machine_config,
             machine::default_machine_config,
             machine::setup_options,

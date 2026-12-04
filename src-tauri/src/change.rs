@@ -97,34 +97,36 @@ pub fn smartcard_service() -> bool {
     ["/run/pcscd/pcscd.comm", "/var/run/pcscd/pcscd.comm"].iter().any(|p| Path::new(p).exists())
 }
 
-/// Applies new CPU, memory, shared folder and USB settings (this restarts a running machine).
+/// Applies new CPU, memory, shared folder and USB settings to the machine
+/// `machine` (this restarts it when it runs).
 #[tauri::command]
-pub async fn machine_change(app: AppHandle, change: MachineChange) -> Result<(), String> {
+pub async fn machine_change(app: AppHandle, machine: String, change: MachineChange) -> Result<(), String> {
     let result = tauri::async_runtime::spawn_blocking({
-        let app = app.clone();
+        let (app, machine) = (app.clone(), machine.clone());
         move || {
-            if crate::install::install_status().running {
+            if crate::install::installing(&machine) {
                 return Err("Windows is being installed. Wait until that is done".to_string());
             }
-            let old = live::saved(&app)?;
+            let old = live::saved(&app, &machine)?;
             let new = changed(&old, &change)?;
             if !differs(&old, &new) {
                 return Ok(());
             }
-            let password = live::password_for(&old)?;
-            let was_running = rebuild(&Engine::new(old.engine), &old, &new, &password)?;
+            let password = live::password_for(&app, &old)?;
+            let was_running = rebuild(&Engine::for_config(&old), &old, &new, &password)?;
             machine::store(&app, &new)?;
             if was_running {
-                crate::usb::attach_saved(&app);
+                crate::usb::attach_saved(&app, &new.id);
             }
             Ok(())
         }
     })
     .await
     .map_err(|e| e.to_string())?;
+    let name = machine::load(&app, &machine).ok().flatten().map_or(machine, |cfg| cfg.name);
     match &result {
-        Ok(()) => applog::record(&app, "Machine: settings changed, the machine was made again"),
-        Err(e) => applog::record(&app, &format!("Machine: settings not changed: {e}")),
+        Ok(()) => applog::record(&app, &format!("Machine {name}: settings changed, the machine was made again")),
+        Err(e) => applog::record(&app, &format!("Machine {name}: settings not changed: {e}")),
     }
     result
 }

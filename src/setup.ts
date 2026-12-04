@@ -2,12 +2,15 @@
 // shows once Windows is installed or while it is being installed.
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorText, type Check, type EngineId, type InstalledEngine, type InstallStatus, type MachineConfig, type SetupOptions } from "./api";
+import { loadMachines, machineList, pickMachine, suggestName } from "./machines";
 import { editionName, engineName, loadOptions } from "./options";
 import { el } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 interface Draft {
+  /** What the machine is called; empty until typed (then the edition's name, made different from the others'). */
+  name: string;
   /** The program that runs the container: none until one is picked (or the only one found is taken). */
   engine: EngineId | null;
   installDir: string;
@@ -26,6 +29,8 @@ interface Draft {
 const STEPS = ["Check this computer", "Where to install", "Windows", "Account", "Resources", "Folder sharing", "Install"] as const;
 
 let draft: Draft;
+/** `draft` holds what the person is filling in (it is kept while they look at other pages). */
+let hasDraft = false;
 let base: MachineConfig;
 let options: SetupOptions;
 let checks: Check[] = [];
@@ -39,6 +44,8 @@ let poll: number | undefined;
 let problem = "";
 /** Why the chosen install folder cannot be used, from the last check. */
 let folderProblem = "";
+/** The wizard was opened to add a machine next to the ones that exist (so it can be left again). */
+let adding = false;
 
 const view = () => $("setup-view");
 
@@ -121,8 +128,13 @@ function stepProblem(i: number): string | null {
       if (folderProblem) return folderProblem;
       return disk?.status === "fail" ? disk.detail : null;
     }
-    case 2:
+    case 2: {
+      if (draft.name.length > 40) return "The name can be at most 40 characters.";
+      const name = machineName().toLowerCase();
+      const same = machineList().find((m) => m.name.trim().toLowerCase() === name);
+      if (same) return `Another Windows machine is already called ${same.name}. Choose another name.`;
       return draft.edition === options.custom_edition && !draft.iso ? "Choose your ISO file, or pick one of the editions." : null;
+    }
     case 3:
       if (draft.username.trim() === "") return "Enter a user name.";
       if (draft.password === "") return "Enter a password.";
@@ -141,9 +153,16 @@ function stepProblem(i: number): string | null {
   }
 }
 
+/** The name the machine gets: the one typed, else one made from its edition (different from the others'). */
+function machineName(): string {
+  const typed = draft.name.trim();
+  return typed || suggestName(editionName(draft.edition), machineList().map((m) => m.name));
+}
+
 function toConfig(): MachineConfig {
   return {
     ...base,
+    name: machineName(),
     engine: draft.engine ?? base.engine,
     edition: draft.edition,
     language: draft.language,
@@ -293,7 +312,20 @@ function stepWindows(): HTMLElement {
       }
     }),
   );
-  box.append(el("h2", "", "Edition"), grid, field("Language", lang), field("Or use your own ISO file", iso, "Used for this install only; it is not kept in the machine afterwards."));
+  const name = textInput(draft.name, (v) => {
+    draft.name = v;
+    renderSummary();
+    showProblem(true);
+  });
+  name.placeholder = machineName();
+  name.maxLength = 40;
+  box.append(
+    field("Name", name, "What this machine is called in the window. Leave it empty to use the edition's name."),
+    el("h2", "", "Edition"),
+    grid,
+    field("Language", lang),
+    field("Or use your own ISO file", iso, "Used for this install only; it is not kept in the machine afterwards."),
+  );
   return box;
 }
 
@@ -358,6 +390,7 @@ function stepSharing(): HTMLElement {
 
 function reviewRows(): [string, string][] {
   return [
+    ["Name", machineName()],
     ["Container program", draft.engine ? engineName(draft.engine) : "—"],
     ["Windows", `${editionName(draft.edition)}, ${draft.language}`],
     ...(draft.iso ? ([["ISO file", draft.iso]] as [string, string][]) : []),
@@ -385,7 +418,13 @@ function stepInstall(): HTMLElement {
   const notes = el("ul", "muted");
   notes.append(
     el("li", "", "The Windows password is kept in your desktop's keyring when there is one."),
-    el("li", "", "~/.config/winapps/winapps.conf is updated so the command-line WinApps keeps working. A copy of the original is kept next to it."),
+    el(
+      "li",
+      "",
+      machineList().length === 0
+        ? "~/.config/winapps/winapps.conf is updated so the command-line WinApps keeps working. A copy of the original is kept next to it."
+        : "~/.config/winapps/winapps.conf is left as it is, because the command-line WinApps reads one machine from it. Settings → WinApps can point it at this machine.",
+    ),
   );
   box.append(notes);
   if (problem) box.append(el("p", "problem", problem));
@@ -423,9 +462,10 @@ function go(i: number) {
 function renderSummary() {
   const box = document.getElementById("wizard-summary");
   if (!box) return;
-  box.replaceChildren(el("h2", "", "Your Windows machine"));
+  box.replaceChildren(el("h2", "", "The new Windows machine"));
   const dl = el("dl");
   const rows: [string, string][] = [
+    ["Name", machineName()],
     ["Container", draft.engine ? engineName(draft.engine) : "—"],
     ["Edition", editionName(draft.edition)],
     ["Language", draft.language],
@@ -474,6 +514,15 @@ function render() {
       const again = button("Check again", "btn", () => void runChecks());
       again.disabled = checking;
       n.append(again);
+      // With machines already set up, the wizard can be left without installing.
+      if (adding) {
+        n.append(
+          button("Cancel", "btn", () => {
+            adding = false;
+            void openSetup();
+          }),
+        );
+      }
     }
     const next = button(`Next: ${STEPS[current + 1]}`, "btn primary", () => go(current + 1));
     next.disabled = stepProblem(current) !== null;
@@ -540,7 +589,19 @@ function renderProgress(status: InstallStatus) {
   const actions = el("div", "actions");
   if (status.browser_url) actions.append(button("Watch Windows in the browser", "btn", () => void api.openBrowserView()));
   if (status.running) actions.append(button("Cancel install", "btn", () => void api.installCancel()));
-  if (status.done) actions.append(button("Go to the Machine page", "btn primary", () => $("tab-machine").click()));
+  if (status.done) {
+    // The next machine starts from new defaults: this one's id, ports and folder are taken.
+    adding = false;
+    hasDraft = false;
+    actions.append(
+      button("Go to the Machine page", "btn primary", async () => {
+        // The new machine is the one the pages work with from here on.
+        await loadMachines();
+        if (status.machine) await pickMachine(status.machine);
+        $("tab-machine").click();
+      }),
+    );
+  }
   if (status.error) {
     actions.append(
       button("Back to the setup", "btn", async () => {
@@ -565,24 +626,61 @@ function showProgress() {
   poll = window.setInterval(() => void tick(), 1000);
 }
 
-async function showInstalled(config: MachineConfig) {
+/** The machines that are set up, and the button to set up another. */
+function showInstalled(machines: MachineConfig[]) {
   const root = view();
   root.replaceChildren();
   const box = el("div", "wide");
   box.append(
-    el("h1", "", "Windows is set up"),
-    el("p", "lead", `${editionName(config.edition)} runs in the ${engineName(config.engine)} container "winapps-manager". Start, stop and watch it on the Machine page.`),
-    button("Go to the Machine page", "btn primary", () => $("tab-machine").click()),
+    el("h1", "", machines.length === 1 ? "Windows is set up" : "Windows machines"),
+    el("p", "lead", "Each machine has its own Windows, disk, resources and password. The pages work with the one picked at the top."),
   );
+  const list = el("div", "card rows");
+  for (const m of machines) {
+    const r = el("div", "row");
+    const label = el("div", "label");
+    label.append(
+      el("span", "title", m.name),
+      el("span", "", `${editionName(m.edition)}, ${m.language} · ${engineName(m.engine)} container "${m.container}" · ${m.install_dir}`),
+    );
+    r.append(
+      label,
+      button("Open", "btn", async () => {
+        await pickMachine(m.id);
+        $("tab-machine").click();
+      }),
+    );
+    list.append(r);
+  }
+  const more = el("div", "bar");
+  more.append(
+    button("Set up another Windows machine", "btn primary", () => {
+      adding = true;
+      void showWizard(true);
+    }),
+  );
+  box.append(list, more);
   root.append(box);
 }
 
-async function showWizard() {
+async function showWizard(fresh = false) {
   window.clearInterval(poll);
   options = await loadOptions();
-  base = await api.defaultMachineConfig();
-  if (!draft) {
+  // The id, ports and folder offered for the machine stay the same while the form is filled in, and for a
+  // second try after a failed install: a new id each time would leave the failed one's container behind.
+  if (fresh || !hasDraft) base = await api.defaultMachineConfig();
+  if (fresh) {
+    // A new machine starts from the new defaults, not from the last one that was filled in.
+    checks = [];
+    current = 0;
+    reached = 0;
+    problem = "";
+    folderProblem = "";
+    hasDraft = false;
+  }
+  if (!hasDraft) {
     draft = {
+      name: "",
       engine: null,
       installDir: base.install_dir,
       edition: "11",
@@ -596,6 +694,7 @@ async function showWizard() {
       disk: base.disk_gb,
       shareDir: null,
     };
+    hasDraft = true;
   }
   render();
   if (checks.length === 0) void runChecks();
@@ -609,9 +708,11 @@ export async function openSetup() {
       showProgress();
       return;
     }
-    const saved = await api.machineConfig();
-    if (saved) {
-      await showInstalled(saved);
+    // Look at the list again: a machine may have finished installing, or been removed.
+    await loadMachines();
+    const machines = machineList();
+    if (machines.length > 0 && !adding) {
+      showInstalled(machines);
       return;
     }
     await showWizard();

@@ -419,7 +419,7 @@ fn check_keyring(result: Result<(), String>) -> Check {
         Err(why) => warn(
             "keyring",
             TITLE,
-            format!("{why}. The Windows password will be kept in winapps.conf instead."),
+            format!("{why}. The Windows password will be kept in files that only you can read instead (winapps.conf for the first machine, and a file of this app)."),
             "To keep it in your desktop's keyring instead, install secret-tool (Fedora: libsecret; Debian/Ubuntu: libsecret-tools; Arch: libsecret; openSUSE: secret-tool) and use KWallet or GNOME Keyring.",
         ),
     }

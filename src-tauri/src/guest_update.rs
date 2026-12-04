@@ -123,8 +123,8 @@ fn apply(cfg: &MachineConfig, exe: &Path, wait: Duration) -> Result<UpdateResult
 
 /// Updates the guest service in Windows to the program this app carries.
 #[tauri::command]
-pub async fn guest_update(app: AppHandle) -> Result<UpdateResult, String> {
-    let cfg = saved(&app)?;
+pub async fn guest_update(app: AppHandle, machine: String) -> Result<UpdateResult, String> {
+    let cfg = saved(&app, &machine)?;
     let exe = bundled(&app)?;
     let outcome = tauri::async_runtime::spawn_blocking(move || apply(&cfg, &exe, WAIT)).await.map_err(|e| e.to_string())?;
     match &outcome {
@@ -166,8 +166,8 @@ fn write_manual(share: &Path, exe: &Path) -> Result<ManualUpdate, String> {
 /// Prepares the by-hand update. Fails, saying what to do, when no folder is
 /// shared with Windows.
 #[tauri::command]
-pub async fn guest_update_files(app: AppHandle) -> Result<ManualUpdate, String> {
-    let cfg = saved(&app)?;
+pub async fn guest_update_files(app: AppHandle, machine: String) -> Result<ManualUpdate, String> {
+    let cfg = saved(&app, &machine)?;
     let exe = bundled(&app)?;
     let share = cfg.share_dir.ok_or("No folder is shared with Windows yet. Choose one on the Devices page, then try again.")?;
     let out = write_manual(Path::new(&share), &exe)?;

@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use crate::engine::{self, Engine};
-use crate::machine::{self, MachineConfig, CONTAINER, QMP_PORT_IN_CONTAINER};
+use crate::machine::{self, MachineConfig, QMP_PORT_IN_CONTAINER};
 use crate::{applog, live};
 
 /// The most devices the app keeps for Windows.
@@ -157,7 +157,7 @@ fn qmp(engine: &Engine, commands: &[Value]) -> Result<Vec<Value>, String> {
     }
     // `cat` ends when the input does; the pause lets QEMU answer before nc closes.
     let script = format!("{{ cat; sleep 1; }} | nc -w 3 127.0.0.1 {QMP_PORT_IN_CONTAINER}");
-    let out = engine.run_with_input(&["exec", "-i", CONTAINER, "bash", "-c", &script], &input)?;
+    let out = engine.run_with_input(&["exec", "-i", &engine.container, "bash", "-c", &script], &input)?;
     if !out.status.success() && out.stdout.is_empty() {
         let why = String::from_utf8_lossy(&out.stderr);
         return Err(if why.contains("no such container") || why.contains("is not running") {
@@ -268,10 +268,10 @@ fn host_now() -> Vec<HostUsb> {
 }
 
 #[tauri::command]
-pub async fn usb_list(app: AppHandle) -> Result<UsbView, String> {
-    let cfg = live::saved(&app)?;
+pub async fn usb_list(app: AppHandle, machine: String) -> Result<UsbView, String> {
+    let cfg = live::saved(&app, &machine)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let engine = Engine::new(cfg.engine);
+        let engine = Engine::for_config(&cfg);
         let running = cfg.usb_passthrough && machine_runs(&engine);
         let attached = if running { attached(&engine).unwrap_or_default() } else { Vec::new() };
         let devices = if cfg.usb_passthrough {
@@ -305,18 +305,18 @@ fn with_pick(devices: &[UsbPick], pick: &UsbPick, on: bool) -> Result<Vec<UsbPic
 
 /// Hands a device to Windows (or takes it back) and remembers the choice.
 #[tauri::command]
-pub async fn usb_set(app: AppHandle, vendor_id: u16, product_id: u16, name: String, on: bool) -> Result<(), String> {
+pub async fn usb_set(app: AppHandle, machine: String, vendor_id: u16, product_id: u16, name: String, on: bool) -> Result<(), String> {
     let result = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         move || {
-            let cfg = live::saved(&app)?;
+            let cfg = live::saved(&app, &machine)?;
             if !cfg.usb_passthrough {
                 return Err("USB devices are not turned on for this machine".to_string());
             }
             let name: String = name.chars().filter(|c| !c.is_control()).take(120).collect();
             let pick = UsbPick { vendor_id, product_id, name };
             let list = with_pick(&cfg.usb_devices, &pick, on)?;
-            let engine = Engine::new(cfg.engine);
+            let engine = Engine::for_config(&cfg);
             if machine_runs(&engine) {
                 let already = attached(&engine)?.contains(&(vendor_id, product_id));
                 if on && !already {
@@ -342,12 +342,12 @@ pub async fn usb_set(app: AppHandle, vendor_id: u16, product_id: u16, name: Stri
 
 /// Plugs the kept devices into a machine that has just started. QEMU is not
 /// listening for the first seconds, so this tries for a minute.
-pub fn attach_saved(app: &AppHandle) {
-    let Ok(cfg) = live::saved(app) else { return };
+pub fn attach_saved(app: &AppHandle, id: &str) {
+    let Ok(cfg) = live::saved(app, id) else { return };
     if !cfg.usb_passthrough || cfg.usb_devices.is_empty() {
         return;
     }
-    let engine = Engine::new(cfg.engine);
+    let engine = Engine::for_config(&cfg);
     for _ in 0..30 {
         match attached(&engine) {
             Ok(have) => {

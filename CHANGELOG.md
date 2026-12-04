@@ -45,13 +45,14 @@ release is cut.
   WinApps. "Start with my session" starts the machine picked at the top. A
   machine made by an earlier beta is moved into its own folder the first time
   the app starts. Fixes #7.
-- Setup page: choose Podman or Docker to run the Windows machine. Only the
-  programs found on this computer are offered, and the choice is kept with the
-  machine: creating, starting, stopping, pausing, removing, the logs, USB
+- Settings → Machine: choose Podman or Docker to run the Windows machine. The
+  Setup page shows which program will be used and links to this setting instead
+  of asking. Only the programs found on this computer are offered, and the
+  choice is kept with the machine: creating, starting, stopping, pausing, removing, the logs, USB
   devices and deleting the Windows disk all go through that program, and
   `WAFLAVOR` in `winapps.conf` follows it (`podman` or `docker`). The check
   for Docker says when the service is not running or the user is not in the
-  `docker` group. A machine made before this stays a Podman machine. Fixes #6.
+  `docker` group. A machine made before this stays a Podman machine. Fixes #6 and #9.
 - Settings → Maintenance: remove the Windows machine. The machine's
   name is typed to confirm, and the Windows disk is deleted too only when its
   box is ticked (it is kept otherwise). Favourites, custom apps, `winapps.conf`

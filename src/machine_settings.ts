@@ -1,6 +1,8 @@
-// Settings → Machine: CPU cores, memory and starting the machine at sign-in.
-import { api, errorText, selectedMachine, type HostResources, type MachineConfig } from "./api";
+// Settings → Machine: the container program for new machines, CPU cores, memory and starting the machine at sign-in.
+import { api, errorText, selectedMachine, type EngineId, type HostResources, type InstalledEngine, type MachineConfig } from "./api";
 import { askChange } from "./machine_change";
+import { saveSettings, settings } from "./prefs";
+import { engineName, loadOptions } from "./options";
 import { el, row } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -37,6 +39,42 @@ function switchInput(id: string, on: boolean): HTMLInputElement {
   return box;
 }
 
+/** The program a new Windows machine is made with: only the ones this computer has are offered. */
+function engineRow(installed: InstalledEngine[], known: [EngineId, string][]): HTMLElement {
+  if (installed.length === 0) return row("Container program", "Neither Podman nor Docker was found on this computer");
+  const select = el("select");
+  select.id = "machine-engine";
+  if (!settings.engine && installed.length > 1) {
+    const none = el("option", "", "Choose…");
+    none.value = "";
+    none.disabled = true;
+    none.selected = true;
+    select.append(none);
+  }
+  const saved = settings.engine as EngineId | "";
+  const offered: [EngineId, string][] = installed.map((e) => [e.id, `${e.name} ${e.version}`]);
+  // A program picked earlier that is gone now stays in the list, so the choice is not silently changed.
+  if (saved && !installed.some((e) => e.id === saved)) offered.push([saved, `${engineName(saved)} (not found)`]);
+  for (const [id, text] of offered) {
+    const o = el("option", "", text);
+    o.value = id;
+    select.append(o);
+  }
+  select.value = saved || (installed.length === 1 ? installed[0].id : "");
+  const missing = known.filter(([id]) => !installed.some((e) => e.id === id)).map(([, name]) => name);
+  const note = missing.length > 0 ? `. ${missing.join(" and ")} ${missing.length === 1 ? "was" : "were"} not found on this computer` : "";
+  const r = labelled("Container program", `The program that runs the Windows container of a machine set up from now on. A machine keeps the program it was made with${note}`, select);
+  const problem = el("span", "block error");
+  problem.hidden = true;
+  r.querySelector(".label")!.append(problem);
+  select.addEventListener("change", async () => {
+    const failed = await saveSettings({ engine: select.value as EngineId });
+    problem.textContent = failed ?? "";
+    problem.hidden = failed === null;
+  });
+  return r;
+}
+
 export async function renderMachineSettings() {
   const box = $("machine-settings");
   const id = selectedMachine();
@@ -47,7 +85,8 @@ export async function renderMachineSettings() {
     box.replaceChildren(row("Windows machine", errorText(e)));
     return;
   }
-  const rows: HTMLElement[] = [];
+  const known = (await loadOptions().catch(() => null))?.engines ?? [];
+  const rows: HTMLElement[] = [engineRow(await api.containerEngines().catch(() => []), known)];
   if (cfg) {
     const machine = cfg;
     const host: HostResources = await api.hostResources().catch(() => ({ threads: 128, ram_gb: 2048 }));

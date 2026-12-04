@@ -50,6 +50,10 @@ pub struct Settings {
     /// starts at sign-in. Empty until the person picks one (the first is used).
     #[serde(default)]
     pub(crate) machine: String,
+    /// The container program ("podman" or "docker") a new Windows machine is
+    /// made with. Empty until the person picks one (Settings → Machine).
+    #[serde(default)]
+    pub(crate) engine: String,
 }
 
 /// Application scaling can be anything FreeRDP takes for `/scale-desktop`.
@@ -87,6 +91,7 @@ impl Default for Settings {
             check_updates: true,
             beta_updates: false,
             machine: String::new(),
+            engine: String::new(),
         }
     }
 }
@@ -107,6 +112,9 @@ impl Settings {
         }
         if !self.machine.is_empty() && !crate::machine::is_valid_id(&self.machine) {
             return Err(format!("Not a valid machine id: {}", self.machine));
+        }
+        if !self.engine.is_empty() && !crate::engine::EngineKind::ALL.iter().any(|k| k.program() == self.engine) {
+            return Err(format!("Unknown container program: {}", self.engine));
         }
         crate::rdp_args::parse_extra(&self.freerdp_args)?;
         Ok(())
@@ -182,6 +190,19 @@ mod tests {
         for theme in THEMES {
             assert!(Settings { theme: theme.into(), ..Settings::default() }.validate().is_ok(), "{theme}");
         }
+    }
+
+    #[test]
+    fn container_program_is_empty_podman_or_docker() {
+        for good in ["", "podman", "docker"] {
+            assert!(Settings { engine: good.into(), ..Settings::default() }.validate().is_ok(), "{good}");
+        }
+        for bad in ["Podman", "lxc", "podman "] {
+            assert!(Settings { engine: bad.into(), ..Settings::default() }.validate().is_err(), "{bad}");
+        }
+        assert_eq!(parse(r#"{"theme": "dark"}"#).engine, "", "a file from before this setting");
+        assert_eq!(parse(r#"{"engine": "docker"}"#).engine, "docker");
+        assert_eq!(parse(r#"{"engine": "lxc"}"#), Settings::default(), "an unknown program is not kept");
     }
 
     #[test]

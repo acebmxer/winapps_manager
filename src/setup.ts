@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorText, type Check, type EngineId, type InstalledEngine, type InstallStatus, type MachineConfig, type SetupOptions } from "./api";
 import { loadMachines, machineList, pickMachine, suggestName } from "./machines";
 import { editionName, engineName, loadOptions } from "./options";
+import { settings } from "./prefs";
 import { el } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -11,7 +12,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 interface Draft {
   /** What the machine is called; empty until typed (then the edition's name, made different from the others'). */
   name: string;
-  /** The program that runs the container: none until one is picked (or the only one found is taken). */
+  /** The program that runs the container: the one picked in Settings (or the only one found); none until then. */
   engine: EngineId | null;
   installDir: string;
   edition: string;
@@ -120,7 +121,7 @@ function stepProblem(i: number): string | null {
     case 0:
       if (checking) return "Checking…";
       if (checks.length === 0) return "The checks have not run yet.";
-      if (draft.engine === null && engines.length > 0) return "Choose the program that runs Windows.";
+      if (draft.engine === null && engines.length > 0) return "Choose the program that runs Windows in Settings, under Machine.";
       return checks.some((c) => c.status === "fail") ? "Fix the failed checks, then check again." : null;
     case 1: {
       const disk = checks.find((c) => c.id === "disk");
@@ -195,7 +196,7 @@ async function runChecks() {
   try {
     engines = await api.containerEngines().catch(() => []);
     // A program that was picked and is gone now stays picked: its check says so.
-    if (draft.engine === null && engines.length === 1) draft.engine = engines[0].id;
+    draft.engine = chosenEngine();
     checks = await api.runChecks(draft.installDir || null, draft.engine);
   } catch (e) {
     checks = [{ id: "run", title: "Checks", status: "fail", detail: `The checks could not run: ${errorText(e)}`, help: "" }];
@@ -204,32 +205,32 @@ async function runChecks() {
   render();
 }
 
-/** Podman or Docker: only the ones this computer has are offered. */
-function engineChoice(): HTMLElement {
-  const box = el("div");
-  box.append(el("h2", "", "Container program"), el("p", "muted", "The program that runs the Windows container. It is chosen once, when Windows is set up."));
-  for (const e of engines) {
-    const label = el("label", "choice");
-    const radio = el("input");
-    radio.type = "radio";
-    radio.name = "engine";
-    radio.checked = draft.engine === e.id;
-    radio.addEventListener("change", () => {
-      draft.engine = e.id;
-      void runChecks();
-    });
-    label.append(radio, `${e.name} ${e.version}`);
-    box.append(label);
-  }
-  const missing = options.engines.filter(([id]) => !engines.some((e) => e.id === id)).map(([, name]) => name);
-  if (missing.length > 0) box.append(el("p", "muted", `${missing.join(" and ")} ${missing.length === 1 ? "was" : "were"} not found on this computer, so ${missing.length === 1 ? "it is" : "they are"} not offered.`));
+/** The program that will run Windows: the one picked in Settings, or the only one this computer has. */
+function chosenEngine(): EngineId | null {
+  return settings.engine || (engines.length === 1 ? engines[0].id : null);
+}
+
+/** Which program runs Windows, and where it is chosen (Settings → Machine). */
+function engineNote(): HTMLElement {
+  const box = el("p", "muted");
+  const found = engines.find((e) => e.id === draft.engine);
+  const where = button("Open Settings", "btn", () => {
+    $("tab-settings").click();
+    document.querySelector<HTMLButtonElement>('#settings-cats .cat[data-cat="machine"]')?.click();
+  });
+  box.append(
+    draft.engine
+      ? `${found ? `${found.name} ${found.version}` : engineName(draft.engine)} will run Windows. The program is chosen in Settings, under Machine. `
+      : "Choose the program that runs Windows in Settings, under Machine. ",
+    where,
+  );
   return box;
 }
 
 function stepCheck(): HTMLElement {
   const box = el("div");
   box.append(el("h1", "", "Check this computer"), el("p", "lead", "Windows runs in a container on this computer. These checks show whether it can."));
-  if (engines.length > 0) box.append(engineChoice());
+  if (engines.length > 0) box.append(engineNote());
   const list = el("div", "card rows");
   list.setAttribute("aria-live", "polite");
   list.append(...checks.map(checkRow));
@@ -697,7 +698,8 @@ async function showWizard(fresh = false) {
     hasDraft = true;
   }
   render();
-  if (checks.length === 0) void runChecks();
+  // The program may have been changed in Settings since the checks ran.
+  if (checks.length === 0 || (settings.engine && settings.engine !== draft.engine)) void runChecks();
 }
 
 /** Called each time the Setup page is opened. */

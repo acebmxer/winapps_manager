@@ -1,5 +1,6 @@
 // The app's own settings (settings.json on the Rust side): one copy for every page.
 import { invoke } from "@tauri-apps/api/core";
+import type { EngineId } from "./api";
 import { cachedTheme, type Theme } from "./theme";
 
 export interface Settings {
@@ -22,6 +23,8 @@ export interface Settings {
   beta_updates: boolean;
   /** The id of the Windows machine the pages work with; empty until one is picked. */
   machine: string;
+  /** The container program a new Windows machine is made with; empty until one is picked. */
+  engine: EngineId | "";
 }
 
 export let settings: Settings = {
@@ -38,6 +41,7 @@ export let settings: Settings = {
   check_updates: true,
   beta_updates: false,
   machine: "",
+  engine: "",
 };
 
 const listeners: (() => void)[] = [];

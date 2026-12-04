@@ -408,7 +408,7 @@ fn check_no_engine(installed: &[InstalledEngine]) -> Check {
     if installed.is_empty() {
         fail("engine", TITLE, "Neither Podman nor Docker was found", format!("{PODMAN_HELP} Or: {DOCKER_HELP}"))
     } else {
-        fail("engine", TITLE, "Choose the program that runs Windows", "Pick Podman or Docker above.")
+        fail("engine", TITLE, "Choose the program that runs Windows", "Choose Podman or Docker in Settings, under Machine.")
     }
 }
 

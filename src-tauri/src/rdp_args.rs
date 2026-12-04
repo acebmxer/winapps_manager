@@ -67,10 +67,9 @@ pub fn merge(defaults: Vec<String>, extra: &[String]) -> Vec<String> {
 }
 
 /// One screen in FreeRDP's `/list:monitor` output: `      * [0] 2560x1440<tab>+2560+0`
-/// (the `*` marks the main screen).
+/// (the `*` marks the main screen, which is of no use here).
 struct Screen {
     id: u32,
-    main: bool,
     x: i32,
     y: i32,
 }
@@ -78,32 +77,41 @@ struct Screen {
 fn parse_screens(list: &str) -> Vec<Screen> {
     list.lines()
         .filter_map(|line| {
-            let main = line.trim_start().starts_with('*');
             let rest = line.trim_start().trim_start_matches('*').trim_start().strip_prefix('[')?;
             let (id, rest) = rest.split_once(']')?;
             let offset = rest.split_whitespace().nth(1)?;
             let (x, y) = offset.strip_prefix('+')?.split_once('+')?;
-            Some(Screen { id: id.parse().ok()?, main, x: x.parse().ok()?, y: y.parse().ok()? })
+            Some(Screen { id: id.parse().ok()?, x: x.parse().ok()?, y: y.parse().ok()? })
         })
         .collect()
 }
 
-/// The screen an app window must be published on. FreeRDP opens and draws app
-/// windows only on the screen at the top-left corner (offset +0+0); on any
-/// other screen they stay empty and cannot be moved or closed. With one screen,
-/// or when the main screen already is that one, nothing needs saying. Otherwise
-/// it is the id of the screen at +0+0.
-pub fn app_screen(list: &str) -> Option<u32> {
-    let screens = parse_screens(list);
-    let origin = screens.iter().find(|s| s.x == 0 && s.y == 0)?;
-    (screens.len() > 1 && !origin.main).then_some(origin.id)
+/// The screens an app window may open on. FreeRDP draws app windows only on
+/// the screens that are part of the Windows desktop, and the desktop (KDE, for
+/// one) opens a new window on the screen where the mouse is, whichever the app
+/// was started from. With one screen there is nothing to say. With several,
+/// all of them are given to Windows, the one at the top-left corner (offset
+/// +0+0) first: a window that opens on a screen left out of the desktop stays
+/// empty and cannot be moved or closed.
+pub fn app_screens(list: &str) -> Option<Vec<u32>> {
+    let mut screens = parse_screens(list);
+    if screens.len() < 2 {
+        return None;
+    }
+    // The corner screen first, the rest in FreeRDP's own order.
+    screens.sort_by_key(|s| !(s.x == 0 && s.y == 0));
+    Some(screens.iter().map(|s| s.id).collect())
 }
 
-/// `/monitors:` for an app window on this computer's screens, or nothing.
+/// `/multimon` and `/monitors:` for an app window on this computer's screens,
+/// or nothing.
 pub fn app_screen_argument(launcher: &Launcher) -> String {
     let args: Vec<&str> = launcher.args.iter().map(String::as_str).chain(["/list:monitor"]).collect();
-    match output_of(&launcher.program, &args).as_deref().and_then(app_screen) {
-        Some(id) => format!("/monitors:{id}\n"),
+    match output_of(&launcher.program, &args).as_deref().and_then(app_screens) {
+        Some(ids) => {
+            let ids: Vec<String> = ids.iter().map(u32::to_string).collect();
+            format!("/multimon\n/monitors:{}\n", ids.join(","))
+        }
         None => String::new(),
     }
 }
@@ -176,15 +184,19 @@ mod tests {
     }
 
     #[test]
-    fn apps_are_published_on_the_screen_at_the_top_left_corner() {
-        let two = "      * [0] 2560x1440\t+2560+0\n        [1] 2560x1440\t+0+0\n";
-        assert_eq!(app_screen(two), Some(1));
-        // The main screen is already the one at the corner.
-        assert_eq!(app_screen("      * [0] 2560x1440\t+0+0\n        [1] 2560x1440\t+2560+0\n"), None);
-        // One screen, no output, or no screen at the corner.
-        assert_eq!(app_screen("      * [0] 1920x1080\t+0+0\n"), None);
-        assert_eq!(app_screen(""), None);
-        assert_eq!(app_screen("      * [0] 1920x1080\t+100+0\n        [1] 1920x1080\t+2020+0\n"), None);
+    fn apps_may_open_on_every_screen_with_the_top_left_one_first() {
+        let main_right = "      * [0] 2560x1440\t+2560+0\n        [1] 2560x1440\t+0+0\n";
+        assert_eq!(app_screens(main_right), Some(vec![1, 0]));
+        // The screen that opens windows is the one with the mouse, so the main screen being at the corner changes nothing.
+        assert_eq!(app_screens("      * [0] 2560x1440\t+0+0\n        [1] 2560x1440\t+2560+0\n"), Some(vec![0, 1]));
+        assert_eq!(
+            app_screens("      * [0] 1920x1080\t+0+0\n        [1] 1920x1080\t+1920+0\n        [2] 1920x1080\t+3840+0\n"),
+            Some(vec![0, 1, 2])
+        );
+        // One screen, no output, or no screen at the corner (they stay in FreeRDP's order).
+        assert_eq!(app_screens("      * [0] 1920x1080\t+0+0\n"), None);
+        assert_eq!(app_screens(""), None);
+        assert_eq!(app_screens("      * [0] 1920x1080\t+100+0\n        [1] 1920x1080\t+2020+0\n"), Some(vec![0, 1]));
     }
 
     #[test]

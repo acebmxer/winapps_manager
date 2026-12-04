@@ -14,9 +14,11 @@ release is cut.
 
 - Apps opened as an empty window that could not be moved or closed (Command
   Prompt, Notepad, Microsoft Edge, Remote Desktop) on a computer with more than
-  one screen whose main screen is not the top-left one. FreeRDP only draws app
-  windows on the top-left screen, so the app now publishes them there (a
-  `/monitors` line of your own in Settings still wins). Command Prompt, PowerShell and WSL also open in the classic console
+  one screen, when the app was started from a screen other than the top-left
+  one. The desktop opens a new window on the screen where the mouse is, and
+  FreeRDP draws app windows only on screens that belong to the Windows desktop,
+  so the app now gives Windows all screens (a `/monitors` line in Settings still
+  wins). Command Prompt, PowerShell and WSL also open in the classic console
   window instead of Windows Terminal. Fixes #4.
 
 ### Added

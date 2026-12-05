@@ -203,6 +203,8 @@ h2:first-child { margin-top: 0; }
 .settings { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 22px; max-width: 1100px; }
 
 .cats, #settings-cats { display: flex; flex-direction: column; gap: 2px; }
+/* The list stays in view while the rows on the right scroll; a sticky offset counts from inside the page's padding. */
+.cats { position: sticky; top: 0; align-self: start; max-height: calc(100vh - 110px); overflow-y: auto; }
 .cats input[type="search"] {
   height: 34px;
   margin-bottom: 10px;

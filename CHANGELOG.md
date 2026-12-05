@@ -12,6 +12,9 @@ release is cut.
 
 ### Changed
 
+- The list of setting groups and the search box on the Settings page stay in
+  view while the settings scroll, so another group can be picked without
+  scrolling back to the top. Fixes #16.
 - The FreeRDP arguments (Settings → Remote Desktop) and Application scaling
   (Settings → Display) are now `RDP_FLAGS` and `RDP_SCALE` in `winapps.conf`:
   the app used its own copy before, so the command-line WinApps and this app

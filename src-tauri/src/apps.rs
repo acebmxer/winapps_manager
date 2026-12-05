@@ -4,10 +4,11 @@
 //! often each was opened, and opening one program in its own window with
 //! FreeRDP.
 //!
-//! With several machines, each keeps its own list of apps (in its own folder).
-//! The custom apps, the favourites and the counts belong to the person and are
-//! the same whichever machine is shown: a favourite that the other machine does
-//! not have is not shown there, and comes back when its machine is shown.
+//! With several machines, each keeps its own list of apps and its own open
+//! counts (in its own folder, so forgetting a machine forgets them too). The
+//! custom apps and the favourites belong to the person and are the same
+//! whichever machine is shown: a favourite that the other machine does not have
+//! is not shown there, and comes back when its machine is shown.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -30,6 +31,8 @@ const MAX_APPS: usize = 2000;
 
 const CACHE_FILE: &str = "apps.json";
 const STATE_FILE: &str = "apps-state.json";
+/// How often and when each app was opened on one machine (in its folder).
+const USAGE_FILE: &str = "usage.json";
 const CUSTOM_FILE: &str = "custom-apps.json";
 
 const MAX_CUSTOM_APPS: usize = 200;
@@ -76,7 +79,6 @@ pub struct Usage {
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 struct State {
     favourites: Vec<String>,
-    usage: BTreeMap<String, Usage>,
 }
 
 /// Everything the Apps page shows.
@@ -108,6 +110,7 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
 /// Changes to the state and custom app files are made one at a time, so two
 /// clicks cannot lose each other.
 static STATE_LOCK: Mutex<()> = Mutex::new(());
+static USAGE_LOCK: Mutex<()> = Mutex::new(());
 static CUSTOM_LOCK: Mutex<()> = Mutex::new(());
 
 /// Reads a file, lets `change` edit it (and say what it found), and writes it back.
@@ -131,6 +134,15 @@ fn update_state(dir: &Path, change: impl FnOnce(&mut State)) -> Result<(), Strin
     })
 }
 
+/// Reads the open counts of the machine whose folder is `machine_dir`, lets
+/// `change` edit them, and writes them back.
+fn update_usage(machine_dir: &Path, change: impl FnOnce(&mut BTreeMap<String, Usage>)) -> Result<(), String> {
+    update_file(&USAGE_LOCK, &machine_dir.join(USAGE_FILE), |usage| {
+        change(usage);
+        Ok(())
+    })
+}
+
 fn update_custom<R>(dir: &Path, change: impl FnOnce(&mut Vec<App>) -> Result<R, String>) -> Result<R, String> {
     update_file(&CUSTOM_LOCK, &dir.join(CUSTOM_FILE), change)
 }
@@ -141,9 +153,10 @@ fn view(dir: &Path, machine_dir: &Path) -> AppsView {
     let cache: Cache = read_json(&machine_dir.join(CACHE_FILE));
     let custom: Vec<App> = read_json(&dir.join(CUSTOM_FILE));
     let state: State = read_json(&dir.join(STATE_FILE));
+    let usage: BTreeMap<String, Usage> = read_json(&machine_dir.join(USAGE_FILE));
     let mut apps = cache.apps;
     apps.extend(custom);
-    AppsView { apps, fetched_at: cache.fetched_at, favourites: state.favourites, usage: state.usage }
+    AppsView { apps, fetched_at: cache.fetched_at, favourites: state.favourites, usage }
 }
 
 // ---- The list from Windows ---------------------------------------------------
@@ -583,9 +596,9 @@ fn remove_custom(dir: &Path, machine_dir: &Path, id: &str) -> Result<(String, Ap
         let at = list.iter().position(|a| a.id == id).ok_or("That is not a custom app, so it cannot be removed here")?;
         Ok(list.remove(at).name)
     })?;
-    update_state(dir, |state| {
-        state.favourites.retain(|f| f != id);
-        state.usage.remove(id);
+    update_state(dir, |state| state.favourites.retain(|f| f != id))?;
+    update_usage(machine_dir, |usage| {
+        usage.remove(id);
     })?;
     Ok((name, view(dir, machine_dir)))
 }
@@ -654,10 +667,10 @@ pub async fn app_launch(app: AppHandle, machine: String, id: String) -> Result<(
                 + &rdp_args::app_screen_argument(&launcher);
             let text = rdp_args::apply(&text, &settings, &winapps_conf::launch_flags(false)?, false);
             open_window(&launcher, &text, &found.name, OPEN_WAIT, move |message| applog::record(&app, message))?;
-            update_state(&dir, |state| {
-                let usage = state.usage.entry(found.id.clone()).or_default();
-                usage.count = usage.count.saturating_add(1);
-                usage.last = now();
+            update_usage(&machine_dir, |usage| {
+                let entry = usage.entry(found.id.clone()).or_default();
+                entry.count = entry.count.saturating_add(1);
+                entry.last = now();
             })?;
             Ok::<String, String>(found.name)
         }
@@ -871,8 +884,8 @@ mod tests {
         let dir = temp_dir("state");
         update_state(&dir, |s| s.favourites.push("a".into())).unwrap();
         update_state(&dir, |s| s.favourites.push("b".into())).unwrap();
-        update_state(&dir, |s| {
-            let u = s.usage.entry("a".into()).or_default();
+        update_usage(&dir, |usage| {
+            let u = usage.entry("a".into()).or_default();
             u.count += 1;
             u.last = 42;
         })
@@ -881,6 +894,24 @@ mod tests {
         assert_eq!(v.favourites, ["a", "b"]);
         assert_eq!(v.usage["a"], Usage { count: 1, last: 42 });
         assert!(v.apps.is_empty() && v.fetched_at == 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn open_counts_belong_to_one_machine() {
+        let dir = temp_dir("per-machine");
+        let (one, two) = (dir.join("one"), dir.join("two"));
+        update_usage(&one, |usage| {
+            usage.insert("a".into(), Usage { count: 2, last: 7 });
+        })
+        .unwrap();
+        assert_eq!(view(&dir, &one).usage["a"], Usage { count: 2, last: 7 });
+        assert!(view(&dir, &two).usage.is_empty(), "another machine starts with none");
+        // Counts an earlier version kept for all machines in the shared file are not read.
+        std::fs::write(dir.join(STATE_FILE), r#"{"favourites":["a"],"usage":{"a":{"count":9,"last":1}}}"#).unwrap();
+        let v = view(&dir, &two);
+        assert_eq!(v.favourites, ["a"]);
+        assert!(v.usage.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1024,9 +1055,9 @@ mod tests {
         assert_eq!(mine.source, "custom");
 
         // Editing keeps the id and the favourite star.
-        update_state(&dir, |s| {
-            s.favourites.push(mine.id.clone());
-            s.usage.insert(mine.id.clone(), Usage { count: 3, last: 9 });
+        update_state(&dir, |s| s.favourites.push(mine.id.clone())).unwrap();
+        update_usage(&dir, |usage| {
+            usage.insert(mine.id.clone(), Usage { count: 3, last: 9 });
         })
         .unwrap();
         let mut edit = input("My Tool 2", r"C:\Tools\tool2.exe", "");

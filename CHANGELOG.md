@@ -24,6 +24,12 @@ release is cut.
 
 ### Fixed
 
+- "Recently used" and the Most used sort on the Apps page showed apps opened on
+  machines that were deleted (or before the app was reinstalled): the open counts
+  were kept for all machines in one file that nothing cleared. Each machine now
+  keeps its own counts in its own folder, a new machine starts with none, and
+  removing a machine removes its counts. The counts an earlier beta saved are not
+  carried over. Fixes #13.
 - The update button installed nothing when the new version was a newer beta of
   the same version (or its stable release): the packages carry the same package
   version, so the package manager answered "already installed" and the app
@@ -61,8 +67,8 @@ release is cut.
   `winapps-manager`; the others are called `winapps-manager-<id>`. Each machine
   keeps its password in the desktop keyring under its own entry (a computer with
   no keyring keeps it in a private file of the machine in the app's folder). The
-  list of apps is per machine; favourites, usage counts and custom apps are
-  shared. `winapps.conf`, which the command-line WinApps reads for one machine,
+  list of apps and the open counts are per machine; favourites and custom apps
+  are shared. `winapps.conf`, which the command-line WinApps reads for one machine,
   follows the first machine and is pointed at another one from Settings →
   WinApps. "Start with my session" starts the machine picked at the top. A
   machine made by an earlier beta is moved into its own folder the first time

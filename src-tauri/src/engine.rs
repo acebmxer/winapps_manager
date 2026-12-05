@@ -315,6 +315,9 @@ impl MachineStatus {
     }
 }
 
+/// Exit code of a container that ended after a normal stop (128 + SIGTERM).
+const EXIT_STOPPED: i64 = 143;
+
 /// The status in the output of `container inspect` (the same list in Podman and Docker).
 fn parse_status(json: &str, container: &str) -> Result<MachineStatus, String> {
     let value: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("Unreadable container information: {e}"))?;
@@ -335,7 +338,9 @@ fn parse_status(json: &str, container: &str) -> Result<MachineStatus, String> {
         "running" => "running",
         "paused" => "paused",
         "created" | "configured" | "initialized" => "created",
-        "exited" | "stopped" if exit_code.unwrap_or(0) == 0 => "stopped",
+        // 143 is 128 + SIGTERM: how Docker and Podman report a container that ended
+        // after the normal stop signal, which is what the Stop button sends.
+        "exited" | "stopped" if matches!(exit_code.unwrap_or(0), 0 | EXIT_STOPPED) => "stopped",
         "exited" | "stopped" | "dead" => "failed",
         "stopping" | "removing" | "restarting" => "busy",
         other => return Err(format!("Unknown container state: {other}")),
@@ -560,7 +565,10 @@ mod tests {
             ("configured", 0, "created"),
             ("exited", 0, "stopped"),
             ("stopped", 0, "stopped"),
+            ("exited", 143, "stopped"),
+            ("stopped", 143, "stopped"),
             ("exited", 137, "failed"),
+            ("exited", 1, "failed"),
             ("dead", 0, "failed"),
             ("stopping", 0, "busy"),
             ("removing", 0, "busy"),

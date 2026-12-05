@@ -24,6 +24,10 @@ release is cut.
 
 ### Fixed
 
+- Stopping Windows no longer shows "Stopped with an error" and "Windows stopped
+  with code 143": that code is how Docker and Podman report a normal stop. The
+  machine now shows "Stopped"; other exit codes (a crash, or a forced kill after
+  the stop time ran out) still show the error. Fixes #14.
 - "Recently used" and the Most used sort on the Apps page showed apps opened on
   machines that were deleted (or before the app was reinstalled): the open counts
   were kept for all machines in one file that nothing cleared. Each machine now

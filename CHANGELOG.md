@@ -51,6 +51,9 @@ release is cut.
 
 ### Added
 
+- Setup → Windows offers Windows Server 2025, 2022 and 2019 next to Windows 10
+  and 11. A machine made from one is named after it (for example "Windows Server
+  2022") and installs like any other edition. Fixes #15.
 - Settings → WinApps edits every setting of `winapps.conf` (domain, virtual
   machine name, desktop scaling, removable media folder, FreeRDP command, log,
   pausing when idle, the timeouts and high-definition app windows), creates the

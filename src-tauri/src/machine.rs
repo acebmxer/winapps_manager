@@ -87,13 +87,16 @@ pub fn is_edition(id: &str) -> bool {
 pub const CUSTOM_EDITION: &str = "custom";
 
 /// What each edition is called in the window.
-pub const EDITION_NAMES: [(&str, &str); 7] = [
+pub const EDITION_NAMES: [(&str, &str); 10] = [
     ("11", "Windows 11 Pro"),
     ("11e", "Windows 11 Enterprise"),
     ("11l", "Windows 11 LTSC 2024"),
     ("10", "Windows 10 Pro"),
     ("10e", "Windows 10 Enterprise"),
     ("10l", "Windows 10 LTSC 2021"),
+    ("2025", "Windows Server 2025"),
+    ("2022", "Windows Server 2022"),
+    ("2019", "Windows Server 2019"),
     (CUSTOM_EDITION, "Your own ISO file"),
 ];
 
@@ -1005,6 +1008,16 @@ mod tests {
         for (e, name) in EDITION_NAMES {
             assert_eq!(MachineConfig { edition: e.into(), ..cfg() }.validate(), Ok(()), "{e}");
             assert!(!name.is_empty());
+        }
+    }
+
+    #[test]
+    fn windows_server_editions_are_named_and_sent_to_the_image_as_their_year() {
+        for (year, name) in [("2025", "Windows Server 2025"), ("2022", "Windows Server 2022"), ("2019", "Windows Server 2019")] {
+            assert!(is_edition(year), "{year}");
+            assert_eq!(default_name(year), name);
+            let args = MachineConfig { edition: year.into(), ..cfg() }.create_args(None);
+            assert!(pairs(&args, "-e").contains(&format!("VERSION={year}")), "{year}");
         }
     }
 

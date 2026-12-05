@@ -67,7 +67,7 @@ size.*
 The goal is everything [WinBoat](https://github.com/TibixDev/winboat) can do,
 with its own look:
 
-- Install Windows (10 or 11, your own ISO, or a different language) in a
+- Install Windows (10, 11 or Server 2019, 2022 or 2025, your own ISO, or a different language) in a
   Podman or Docker container (you pick which in Settings, before Windows is set up), choosing
   the CPU cores, RAM, disk size and user name.
 - Keep more than one Windows machine side by side (another edition, another

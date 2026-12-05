@@ -5,7 +5,7 @@ import type { MachineConfig } from "./api";
 vi.mock("./api", () => ({ api: {}, selectedMachine: () => "", setSelectedMachine: () => {} }));
 vi.mock("./prefs", () => ({ saveSettings: async () => null, settings: { machine: "" }, settingsLoaded: Promise.resolve() }));
 
-import { chooseMachine, pickerLabel, suggestName } from "./machines";
+import { chooseMachine, installLabel, pickerLabel, suggestName } from "./machines";
 
 const machine = (id: string, name: string) => ({ id, name }) as MachineConfig;
 
@@ -40,5 +40,17 @@ describe("pickerLabel", () => {
     expect(pickerLabel(all[0], all)).toBe("Work");
     expect(pickerLabel(all[1], all)).toBe("Play (m1)");
     expect(pickerLabel(all[2], all)).toBe("Play (m2)");
+  });
+});
+
+describe("machines that are installing", () => {
+  it("are told apart in the picker", () => {
+    const base = { machine: "b", name: "Windows 11 LTSC", running: true, done: false, error: null, steps: [], log: [], browser_url: null };
+    expect(installLabel(base)).toBe("Windows 11 LTSC (installing)");
+    expect(installLabel({ ...base, running: false, error: "x" })).toBe("Windows 11 LTSC (install stopped)");
+  });
+
+  it("can be the picked machine, which is not one of the saved ones", () => {
+    expect(chooseMachine(["a", "b"], "b", "a")).toBe("b");
   });
 });

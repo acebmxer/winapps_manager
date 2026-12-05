@@ -708,7 +708,8 @@ pub fn validate_machine_config(config: MachineConfig) -> Result<(), String> {
 #[tauri::command]
 pub async fn default_machine_config(app: AppHandle) -> Result<MachineConfig, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let others = list(&app)?;
+        // A machine that is installing already holds its id, folder and ports.
+        let others = crate::install::known(&app)?;
         let id = new_id(&others)?;
         let dir = install_dir_for(&id)?;
         let (rdp_port, web_port, guest_port) = pick_ports(&used_ports(&others))?;

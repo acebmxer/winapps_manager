@@ -88,6 +88,7 @@ pub fn run() {
             engine::machine_status,
             install::install_start,
             install::install_status,
+            install::install_list,
             install::install_cancel,
             install::install_reset,
             install::open_browser_view,

@@ -1,8 +1,8 @@
 // Setup page: the wizard that sets up the Windows machine, and what the page
 // shows once Windows is installed or while it is being installed.
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, errorText, type Check, type EngineId, type InstalledEngine, type InstallStatus, type MachineConfig, type SetupOptions } from "./api";
-import { loadMachines, machineList, pickMachine, suggestName } from "./machines";
+import { api, errorText, type Check, type EngineId, type InstalledEngine, type MachineConfig, type SetupOptions } from "./api";
+import { loadMachines, machineList, machineNames, pickMachine, suggestName, unfinishedInstalls } from "./machines";
 import { editionName, engineName, loadOptions } from "./options";
 import { settings } from "./prefs";
 import { el } from "./ui";
@@ -40,7 +40,8 @@ let engines: InstalledEngine[] = [];
 let checking = false;
 let current = 0;
 let reached = 0;
-let poll: number | undefined;
+/** What was filled in for each install that was started, so one that stops can be tried again from the wizard. */
+const started = new Map<string, { draft: Draft; base: MachineConfig }>();
 /** Shown under the buttons when the install could not be started. */
 let problem = "";
 /** Why the chosen install folder cannot be used, from the last check. */
@@ -132,8 +133,8 @@ function stepProblem(i: number): string | null {
     case 2: {
       if (draft.name.length > 40) return "The name can be at most 40 characters.";
       const name = machineName().toLowerCase();
-      const same = machineList().find((m) => m.name.trim().toLowerCase() === name);
-      if (same) return `Another Windows machine is already called ${same.name}. Choose another name.`;
+      const same = machineNames().find((n) => n.trim().toLowerCase() === name);
+      if (same) return `Another Windows machine is already called ${same}. Choose another name.`;
       return draft.edition === options.custom_edition && !draft.iso ? "Choose your ISO file, or pick one of the editions." : null;
     }
     case 3:
@@ -157,7 +158,7 @@ function stepProblem(i: number): string | null {
 /** The name the machine gets: the one typed, else one made from its edition (different from the others'). */
 function machineName(): string {
   const typed = draft.name.trim();
-  return typed || suggestName(editionName(draft.edition), machineList().map((m) => m.name));
+  return typed || suggestName(editionName(draft.edition), machineNames());
 }
 
 function toConfig(): MachineConfig {
@@ -422,7 +423,7 @@ function stepInstall(): HTMLElement {
     el(
       "li",
       "",
-      machineList().length === 0
+      machineList().length === 0 && unfinishedInstalls().length === 0
         ? "~/.config/winapps/winapps.conf is updated so the command-line WinApps keeps working. A copy of the original is kept next to it."
         : "~/.config/winapps/winapps.conf is left as it is, because the command-line WinApps reads one machine from it. Settings → WinApps can point it at this machine.",
     ),
@@ -557,101 +558,61 @@ async function install() {
   }
   draft.password = "";
   draft.confirm = "";
-  showProgress();
+  started.set(config.id, { draft: { ...draft }, base });
+  // The next machine starts from new defaults: this one's id, ports and folder are taken.
+  adding = false;
+  hasDraft = false;
+  // The new machine is a machine of its own from now on: its page shows the install.
+  await loadMachines();
+  await pickMachine(config.id);
+  $("tab-machine").click();
 }
 
-const MARK: Record<string, string> = { waiting: "", running: "", done: "✓", failed: "✕", skipped: "–" };
-
-function renderProgress(status: InstallStatus) {
-  const root = view();
-  root.replaceChildren();
-  const box = el("div", "wide");
-  const title = status.done ? "Windows is ready" : status.error ? "The install stopped" : "Installing Windows";
-  box.append(el("h1", "", title));
-  if (status.running) box.append(el("p", "lead muted", "This takes a while. You can use other pages meanwhile, and leave this one."));
-  const list = el("ol", "card progress");
-  for (const s of status.steps) {
-    const li = el("li", s.state);
-    li.append(el("span", "mark", MARK[s.state]));
-    const text = el("div");
-    text.append(s.title);
-    if (s.detail) text.append(el("span", "detail", s.detail));
-    li.append(text);
-    list.append(li);
+/** An install that stopped: the wizard again, with what was filled in for it (the password has to be typed again). */
+export async function retrySetup(machine: string) {
+  const before = started.get(machine);
+  started.delete(machine);
+  if (before) {
+    draft = before.draft;
+    base = before.base;
+    hasDraft = true;
+    current = STEPS.length - 1;
+    reached = STEPS.length - 1;
   }
-  box.append(list);
-  if (status.error) box.append(el("p", "problem", status.error));
-  if (status.log.length > 0) {
-    const log = el("pre", "log", status.log.join("\n"));
-    log.setAttribute("aria-label", "What the install printed");
-    box.append(log);
-    queueMicrotask(() => (log.scrollTop = log.scrollHeight));
-  }
-  const actions = el("div", "actions");
-  if (status.browser_url) actions.append(button("Watch Windows in the browser", "btn", () => void api.openBrowserView()));
-  if (status.running) actions.append(button("Cancel install", "btn", () => void api.installCancel()));
-  if (status.done) {
-    // The next machine starts from new defaults: this one's id, ports and folder are taken.
-    adding = false;
-    hasDraft = false;
-    actions.append(
-      button("Go to the Machine page", "btn primary", async () => {
-        // The new machine is the one the pages work with from here on.
-        await loadMachines();
-        if (status.machine) await pickMachine(status.machine);
-        $("tab-machine").click();
-      }),
-    );
-  }
-  if (status.error) {
-    actions.append(
-      button("Back to the setup", "btn", async () => {
-        await api.installReset();
-        await showWizard();
-      }),
-    );
-  }
-  box.append(actions);
-  root.append(box);
+  adding = true;
+  $("tab-setup").click();
 }
 
-function showProgress() {
-  window.clearInterval(poll);
-  const tick = async () => {
-    const status = await api.installStatus().catch(() => null);
-    if (!status) return;
-    renderProgress(status);
-    if (!status.running) window.clearInterval(poll);
-  };
-  void tick();
-  poll = window.setInterval(() => void tick(), 1000);
-}
-
-/** The machines that are set up, and the button to set up another. */
+/** The machines that are set up or installing, and the button to set up another. */
 function showInstalled(machines: MachineConfig[]) {
+  const installing = unfinishedInstalls();
   const root = view();
   root.replaceChildren();
   const box = el("div", "wide");
+  const count = machines.length + installing.length;
   box.append(
-    el("h1", "", machines.length === 1 ? "Windows is set up" : "Windows machines"),
+    el("h1", "", count === 1 && installing.length === 0 ? "Windows is set up" : "Windows machines"),
     el("p", "lead", "Each machine has its own Windows, disk, resources and password. The pages work with the one picked at the top."),
   );
   const list = el("div", "card rows");
-  for (const m of machines) {
+  const addRow = (title: string, detail: string, id: string) => {
     const r = el("div", "row");
     const label = el("div", "label");
-    label.append(
-      el("span", "title", m.name),
-      el("span", "", `${editionName(m.edition)}, ${m.language} · ${engineName(m.engine)} container "${m.container}" · ${m.install_dir}`),
-    );
+    label.append(el("span", "title", title), el("span", "", detail));
     r.append(
       label,
       button("Open", "btn", async () => {
-        await pickMachine(m.id);
+        await pickMachine(id);
         $("tab-machine").click();
       }),
     );
     list.append(r);
+  };
+  for (const m of machines) {
+    addRow(m.name, `${editionName(m.edition)}, ${m.language} · ${engineName(m.engine)} container "${m.container}" · ${m.install_dir}`, m.id);
+  }
+  for (const i of installing) {
+    addRow(i.name, i.error ? "The install stopped. Open it to see why." : "Installing Windows. Open it to watch.", i.machine!);
   }
   const more = el("div", "bar");
   more.append(
@@ -665,7 +626,6 @@ function showInstalled(machines: MachineConfig[]) {
 }
 
 async function showWizard(fresh = false) {
-  window.clearInterval(poll);
   options = await loadOptions();
   // The id, ports and folder offered for the machine stay the same while the form is filled in, and for a
   // second try after a failed install: a new id each time would leave the failed one's container behind.
@@ -705,15 +665,10 @@ async function showWizard(fresh = false) {
 /** Called each time the Setup page is opened. */
 export async function openSetup() {
   try {
-    const status = await api.installStatus();
-    if (status.running || status.error) {
-      showProgress();
-      return;
-    }
     // Look at the list again: a machine may have finished installing, or been removed.
     await loadMachines();
     const machines = machineList();
-    if (machines.length > 0 && !adding) {
+    if ((machines.length > 0 || unfinishedInstalls().length > 0) && !adding) {
       showInstalled(machines);
       return;
     }

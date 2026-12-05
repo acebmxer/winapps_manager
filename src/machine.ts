@@ -5,7 +5,9 @@ import { lineChart } from "./chart";
 import { editionName, engineName, loadOptions } from "./options";
 import { getEvents, getHistory, getInfo, getLive, HISTORY_SLOTS, noteState, startLive, syncClock } from "./live";
 import { updateGuest } from "./guest_update";
-import { loadMachines } from "./machines";
+import { showInstall, stopInstallView } from "./install_view";
+import { installOf, loadMachines } from "./machines";
+import { retrySetup } from "./setup";
 import { button, el, row } from "./ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -50,6 +52,8 @@ let config: MachineConfig | null = null;
 /** The action running right now on each machine (by id). */
 const actions = new Map<string, MachineAction>();
 let actionError = "";
+/** The machine the page shows is being installed: the page shows its install, not the controls of a running machine. */
+let installing = false;
 
 /** The action running now on the machine the page shows, if any. */
 const working = (): MachineAction | null => actions.get(selectedMachine()) ?? null;
@@ -102,14 +106,22 @@ function setDot(dot: HTMLElement, kind: string) {
 
 function renderBar() {
   const busy = working();
-  const text = busy ? WORKING_TEXT[busy].split("…")[0] + "…" : STATE_TEXT[status.state];
+  const text = installing ? "Installing…" : busy ? WORKING_TEXT[busy].split("…")[0] + "…" : STATE_TEXT[status.state];
   $("state-text").textContent = text;
-  setDot($("state").querySelector(".dot")!, busy ? "warn" : STATE_DOT[status.state]);
+  setDot($("state").querySelector(".dot")!, busy || installing ? "warn" : STATE_DOT[status.state]);
 
   const power = $<HTMLButtonElement>("power");
   const action = powerAction(status);
   power.disabled = action === null;
-  const label = action ? POWER_LABEL[action] : busy ? WORKING_TEXT[busy] : status.state === "none" ? "There is no Windows machine yet" : STATE_TEXT[status.state];
+  const label = action
+    ? POWER_LABEL[action]
+    : busy
+      ? WORKING_TEXT[busy]
+      : installing
+        ? "Windows is being installed"
+        : status.state === "none"
+          ? "There is no Windows machine yet"
+          : STATE_TEXT[status.state];
   power.setAttribute("aria-label", label);
   power.title = label;
   power.dataset.action = action ?? "";
@@ -244,8 +256,9 @@ function renderReadout() {
 }
 
 function renderPage() {
-  const show = hasMachine(status);
-  $("machine-empty").hidden = show;
+  const show = hasMachine(status) && !installing;
+  $("machine-installing").hidden = !installing;
+  $("machine-empty").hidden = show || installing;
   $("machine-view").hidden = !show;
   if (!show) {
     renderEmpty();
@@ -304,6 +317,23 @@ export async function refreshMachine() {
   // were told and look again themselves.
   if (await loadMachines()) return;
   const id = selectedMachine();
+  const install = installOf(id);
+  // A finished install stays on screen ("Windows is ready") only where it was being watched.
+  if (install?.done && !installing) await api.installReset(id).catch(() => {});
+  if (install && (!install.done || installing)) {
+    // The machine is installing (or its install just ended): its own install is shown, whatever the others do.
+    status = { state: "none", exit_code: null, detail: "" };
+    config = null;
+    installing = true;
+    noteState(status.state);
+    render();
+    showInstall($("machine-installing"), id, { ready: installReady, retry: installRetry });
+    return;
+  }
+  if (installing) {
+    installing = false;
+    stopInstallView();
+  }
   let next: MachineStatus;
   let saved: MachineConfig | null = null;
   try {
@@ -321,10 +351,30 @@ export async function refreshMachine() {
 
 /** Forgets what the page showed about the machine it showed, when another one is picked. */
 export function resetMachinePage() {
+  stopInstallView();
+  installing = false;
   status = { state: "none", exit_code: null, detail: "" };
   config = null;
   actionError = "";
   render();
+}
+
+/** A finished install was looked at: the machine is shown as any other from here. */
+async function installReady(machine: string) {
+  await api.installReset(machine);
+  stopInstallView();
+  installing = false;
+  await refreshMachine();
+}
+
+/** An install that stopped with an error: back to the wizard with what was filled in. */
+async function installRetry(machine: string) {
+  await api.installReset(machine);
+  stopInstallView();
+  installing = false;
+  await loadMachines();
+  await refreshMachine();
+  await retrySetup(machine);
 }
 
 async function run(action: MachineAction) {

@@ -75,7 +75,7 @@ export async function renderMaintenance(note = "") {
     const open = button("Remove…", "btn danger");
     open.addEventListener("click", async () => {
       if (!(await confirmRemove(machine))) return;
-      await api.installReset().catch(() => undefined);
+      await api.installReset(machine.id).catch(() => undefined);
       await refreshMachine();
       await renderMaintenance("The machine was removed. Set up a new one on the Setup page.");
     });

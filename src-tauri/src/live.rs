@@ -16,7 +16,13 @@ use crate::{applog, rdp_args, secret, winapps_conf};
 
 /// The saved machine `id`, or why there is none.
 pub(crate) fn saved(app: &AppHandle, id: &str) -> Result<MachineConfig, String> {
-    machine::load(app, id)?.ok_or_else(|| "There is no Windows machine yet".to_string())
+    machine::load(app, id)?.ok_or_else(|| {
+        if crate::install::installing(id) {
+            "Windows is being installed. Wait until that is done".to_string()
+        } else {
+            "There is no Windows machine yet".to_string()
+        }
+    })
 }
 
 #[derive(Debug, Serialize)]

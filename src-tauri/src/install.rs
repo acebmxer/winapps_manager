@@ -6,11 +6,12 @@
 //! start the container, wait while Windows installs itself, wait for the guest
 //! service inside Windows to answer, then keep the settings and the password
 //! (and, for the only machine, winapps.conf). The machine counts as installed
-//! only when the guest service answers with the machine's own token. One
-//! install runs at a time; the machines that exist already are not touched.
+//! only when the guest service answers with the machine's own token. Every
+//! install has its own status, found by the machine's id, so several can run
+//! side by side; the machines that exist already are not touched.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -50,6 +51,8 @@ pub struct Step {
 pub struct InstallStatus {
     /// The id of the machine being installed (or that was, for a finished or failed install).
     pub machine: Option<String>,
+    /// What the machine is called.
+    pub name: String,
     /// An install is in progress.
     pub running: bool,
     /// The last install finished without error.
@@ -74,13 +77,23 @@ const STEPS: [(&str, &str); 7] = [
 
 impl InstallStatus {
     fn idle() -> Self {
-        InstallStatus { machine: None, running: false, done: false, error: None, steps: Vec::new(), log: Vec::new(), browser_url: None }
+        InstallStatus {
+            machine: None,
+            name: String::new(),
+            running: false,
+            done: false,
+            error: None,
+            steps: Vec::new(),
+            log: Vec::new(),
+            browser_url: None,
+        }
     }
 
-    fn started(machine: &str) -> Self {
+    fn started(machine: &str, name: &str) -> Self {
         let steps = STEPS.iter().map(|(id, title)| Step { id, title, state: StepState::Waiting, detail: String::new() }).collect();
         InstallStatus {
             machine: Some(machine.to_string()),
+            name: name.to_string(),
             running: true,
             done: false,
             error: None,
@@ -91,42 +104,68 @@ impl InstallStatus {
     }
 }
 
-static STATUS: Mutex<Option<InstallStatus>> = Mutex::new(None);
-static CANCEL: AtomicBool = AtomicBool::new(false);
-
-fn with_status<T>(f: impl FnOnce(&mut InstallStatus) -> T) -> T {
-    let mut guard = STATUS.lock().unwrap_or_else(|e| e.into_inner());
-    f(guard.get_or_insert_with(InstallStatus::idle))
+/// One install: what the window shows, the machine it makes, and whether it was cancelled.
+struct Entry {
+    status: InstallStatus,
+    config: MachineConfig,
+    cancel: bool,
 }
 
-fn set_step(id: &str, state: StepState, detail: &str) {
-    with_status(|s| {
-        if let Some(step) = s.steps.iter_mut().find(|st| st.id == id) {
-            step.state = state;
-            step.detail = detail.to_string();
+/// The installs of this run of the app, by machine id: running, stopped with an
+/// error, or finished and not yet looked at.
+static INSTALLS: Mutex<Option<HashMap<String, Entry>>> = Mutex::new(None);
+
+fn with_installs<T>(f: impl FnOnce(&mut HashMap<String, Entry>) -> T) -> T {
+    let mut guard = INSTALLS.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(HashMap::new))
+}
+
+/// Changes the status of the install of the machine `machine`; nothing happens when there is none.
+fn with_status<T>(machine: &str, f: impl FnOnce(&mut InstallStatus) -> T) -> Option<T> {
+    with_installs(|all| all.get_mut(machine).map(|e| f(&mut e.status)))
+}
+
+fn set_step(machine: &str, step: &str, state: StepState, detail: &str) {
+    with_status(machine, |s| {
+        if let Some(st) = s.steps.iter_mut().find(|st| st.id == step) {
+            st.state = state;
+            st.detail = detail.to_string();
         }
     });
 }
 
-fn log_line(line: &str) {
+fn log_line(machine: &str, line: &str) {
     let line = line.trim_end();
     if line.is_empty() {
         return;
     }
-    with_status(|s| {
+    with_status(machine, |s| {
         s.log.push(line.to_string());
         let extra = s.log.len().saturating_sub(LOG_KEPT);
         s.log.drain(..extra);
     });
 }
 
-fn cancelled() -> bool {
-    CANCEL.load(Ordering::SeqCst)
+fn cancelled(machine: &str) -> bool {
+    with_installs(|all| all.get(machine).is_some_and(|e| e.cancel))
 }
 
 /// Whether the machine `id` is being installed right now.
 pub fn installing(id: &str) -> bool {
-    with_status(|s| s.running && s.machine.as_deref() == Some(id))
+    with_installs(|all| all.get(id).is_some_and(|e| e.status.running))
+}
+
+/// Every machine there is: the saved ones, and the ones being installed now
+/// (their ports, folders and names are taken too).
+pub fn known(app: &AppHandle) -> Result<Vec<MachineConfig>, String> {
+    let mut machines = machine::list(app)?;
+    let running: Vec<MachineConfig> = with_installs(|all| all.values().filter(|e| e.status.running).map(|e| e.config.clone()).collect());
+    for config in running {
+        if !machines.iter().any(|m| m.id == config.id) {
+            machines.push(config);
+        }
+    }
+    Ok(machines)
 }
 
 /// What the wizard collected.
@@ -178,9 +217,9 @@ fn latest_progress(log: &str) -> String {
     log.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string()
 }
 
-fn fail(step: &str, message: impl Into<String>) -> String {
+fn fail(machine: &str, step: &str, message: impl Into<String>) -> String {
     let message = message.into();
-    set_step(step, StepState::Failed, &message);
+    set_step(machine, step, StepState::Failed, &message);
     message
 }
 
@@ -192,67 +231,70 @@ pub fn run(world: &dyn World, plan: &Plan) -> Result<(), String> {
     config.guest_token = oem::new_token()?;
     config.keyring = false;
     let install_dir = PathBuf::from(&config.install_dir);
+    let id = config.id.clone();
+    let id = id.as_str();
 
     // 1. The image.
-    set_step("pull", StepState::Running, "");
+    set_step(id, "pull", StepState::Running, "");
     if engine.image_exists(IMAGE) {
-        set_step("pull", StepState::Skipped, "Already downloaded");
+        set_step(id, "pull", StepState::Skipped, "Already downloaded");
     } else {
-        engine.pull(IMAGE, &mut |line| log_line(line)).map_err(|e| fail("pull", e))?;
-        set_step("pull", StepState::Done, "");
+        engine.pull(IMAGE, &mut |line| log_line(id, line)).map_err(|e| fail(id, "pull", e))?;
+        set_step(id, "pull", StepState::Done, "");
     }
-    if cancelled() {
+    if cancelled(id) {
         return Err("Cancelled".to_string());
     }
 
     // 2. Folders and OEM files.
-    set_step("prepare", StepState::Running, "");
-    let exe = world.guest_exe().map_err(|e| fail("prepare", e))?;
-    config.create_dirs().map_err(|e| fail("prepare", e))?;
-    oem::write(&install_dir, &exe, &config.guest_token).map_err(|e| fail("prepare", e))?;
-    set_step("prepare", StepState::Done, &config.install_dir);
+    set_step(id, "prepare", StepState::Running, "");
+    let exe = world.guest_exe().map_err(|e| fail(id, "prepare", e))?;
+    config.create_dirs().map_err(|e| fail(id, "prepare", e))?;
+    oem::write(&install_dir, &exe, &config.guest_token).map_err(|e| fail(id, "prepare", e))?;
+    set_step(id, "prepare", StepState::Done, &config.install_dir);
 
     // 3. The container.
-    set_step("create", StepState::Running, "");
-    engine::create(engine, &config, &plan.password, plan.iso.as_deref()).map_err(|e| fail("create", e))?;
-    set_step("create", StepState::Done, "");
+    set_step(id, "create", StepState::Running, "");
+    engine::create(engine, &config, &plan.password, plan.iso.as_deref()).map_err(|e| fail(id, "create", e))?;
+    set_step(id, "create", StepState::Done, "");
 
     // 4. Start.
-    set_step("start", StepState::Running, "");
-    engine::act(engine, "start").map_err(|e| fail("start", e))?;
-    with_status(|s| s.browser_url = Some(machine::browser_url(config.web_port)));
-    set_step("start", StepState::Done, "");
+    set_step(id, "start", StepState::Running, "");
+    engine::act(engine, "start").map_err(|e| fail(id, "start", e))?;
+    with_status(id, |s| s.browser_url = Some(machine::browser_url(config.web_port)));
+    set_step(id, "start", StepState::Done, "");
 
     // 5. Windows installs itself (the long part) and its OEM script starts the
     // guest service; the install is done when that answers with our token.
     // dockur's "Windows started successfully" line comes at the first boot of the
     // installer, so it says nothing about being finished.
-    set_step("windows", StepState::Running, "Starting");
+    set_step(id, "windows", StepState::Running, "Starting");
     wait_for_guest(world, &config)?;
-    set_step("windows", StepState::Done, "");
+    set_step(id, "windows", StepState::Done, "");
 
     // 6. A custom ISO goes away again: the container is made anew without it.
     if plan.iso.is_some() {
-        set_step("unmount", StepState::Running, "");
-        remount_without_iso(world, &config, &plan.password).map_err(|e| fail("unmount", e))?;
-        set_step("unmount", StepState::Done, "");
+        set_step(id, "unmount", StepState::Running, "");
+        remount_without_iso(world, &config, &plan.password).map_err(|e| fail(id, "unmount", e))?;
+        set_step(id, "unmount", StepState::Done, "");
     } else {
-        set_step("unmount", StepState::Skipped, "No ISO file was used");
+        set_step(id, "unmount", StepState::Skipped, "No ISO file was used");
     }
 
     // 7. Keep everything.
-    set_step("finish", StepState::Running, "");
-    let note = world.keep(&config, &plan.password).map_err(|e| fail("finish", e))?;
+    set_step(id, "finish", StepState::Running, "");
+    let note = world.keep(&config, &plan.password).map_err(|e| fail(id, "finish", e))?;
     oem::remove_token(&install_dir);
-    set_step("finish", StepState::Done, &note);
+    set_step(id, "finish", StepState::Done, &note);
     Ok(())
 }
 
 fn wait_for_guest(world: &dyn World, config: &MachineConfig) -> Result<(), String> {
+    let id = config.id.as_str();
     let limit = world.give_up_after();
     let mut waited = Duration::ZERO;
     loop {
-        if cancelled() {
+        if cancelled(id) {
             return Err("Cancelled".to_string());
         }
         if world.guest_healthy(config.guest_port, &config.guest_token) {
@@ -260,18 +302,23 @@ fn wait_for_guest(world: &dyn World, config: &MachineConfig) -> Result<(), Strin
         }
         let status = engine::status(world.engine());
         let log = world.engine().logs_tail(40);
-        with_status(|s| s.log = log.lines().map(str::to_string).collect());
+        with_status(id, |s| s.log = log.lines().map(str::to_string).collect());
         if !matches!(status.state, "running" | "created" | "busy") {
             let tail: Vec<&str> = log.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
-            return Err(fail("windows", format!("The container stopped before Windows was ready ({}). {}", status.state, tail.join(" "))));
+            return Err(fail(
+                id,
+                "windows",
+                format!("The container stopped before Windows was ready ({}). {}", status.state, tail.join(" ")),
+            ));
         }
         if waited >= limit {
             return Err(fail(
+                id,
                 "windows",
                 "Windows did not finish setting up in time, or the WinApps service in it did not answer. Open the machine in the browser view to see what Windows shows.",
             ));
         }
-        set_step("windows", StepState::Running, &latest_progress(&log));
+        set_step(id, "windows", StepState::Running, &latest_progress(&log));
         world.sleep(POLL);
         waited += POLL;
     }
@@ -333,6 +380,7 @@ impl World for Real {
                 format!("{why}; the password is kept in a file that only you can read instead")
             }
         };
+        let _one = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
         let others = machine::list(&self.app)?.into_iter().filter(|m| m.id != config.id).count();
         machine::store(&self.app, &config)?;
         if others == 0 {
@@ -356,8 +404,8 @@ impl World for Real {
     }
 }
 
-fn finish(result: Result<(), String>) {
-    with_status(|s| {
+fn finish(machine: &str, result: Result<(), String>) {
+    with_status(machine, |s| {
         s.running = false;
         match result {
             Ok(()) => s.done = true,
@@ -366,21 +414,33 @@ fn finish(result: Result<(), String>) {
     });
 }
 
-/// Starts an install on its own thread. Only one runs at a time. The machine
-/// must not clash with one that exists (id, name, install folder, ports).
+/// Keeps `keep` (look at the machines, save this one, maybe write winapps.conf)
+/// from running for two installs at once: the first to finish is the one
+/// winapps.conf follows.
+static KEEPING: Mutex<()> = Mutex::new(());
+
+/// Starts the install of one machine on its own thread. Other machines can be
+/// installing at the same time; the same machine cannot be started twice. The
+/// machine must not clash with one that exists or is installing (id, name,
+/// install folder, ports).
 #[tauri::command]
 pub fn install_start(app: AppHandle, config: MachineConfig, password: String, iso: Option<String>) -> Result<(), String> {
     let plan = Plan { config, password, iso: iso.map(PathBuf::from) };
     plan.validate()?;
-    machine::check_new(&machine::list(&app)?, &plan.config)?;
-    {
-        let mut guard = STATUS.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.as_ref().is_some_and(|s| s.running) {
-            return Err("An install is already running".to_string());
+    let id = plan.config.id.clone();
+    // A second try after a failed install uses the same id and folder: only a running one is in the way.
+    let others: Vec<MachineConfig> = known(&app)?.into_iter().filter(|m| m.id != id).collect();
+    machine::check_new(&others, &plan.config)?;
+    with_installs(|all| {
+        if all.get(&id).is_some_and(|e| e.status.running) {
+            return Err("This machine is already being installed".to_string());
         }
-        *guard = Some(InstallStatus::started(&plan.config.id));
-    }
-    CANCEL.store(false, Ordering::SeqCst);
+        all.insert(
+            id.clone(),
+            Entry { status: InstallStatus::started(&id, &plan.config.name), config: plan.config.clone(), cancel: false },
+        );
+        Ok(())
+    })?;
     std::thread::spawn(move || {
         let world = Real { app, engine: Engine::for_config(&plan.config) };
         let result = run(&world, &plan);
@@ -389,28 +449,43 @@ pub fn install_start(app: AppHandle, config: MachineConfig, password: String, is
             Err(e) => crate::applog::record(&world.app, &format!("Install of {} stopped: {e}", plan.config.name)),
         }
         if let Err(e) = &result {
-            if cancelled() {
+            if cancelled(&id) {
                 // Cancelled: take away the container this install made.
                 let _ = engine::remove(&world.engine);
             } else {
-                log_line(e);
+                log_line(&id, e);
             }
         }
-        finish(result);
+        finish(&id, result);
     });
     Ok(())
 }
 
+/// How the install of the machine `machine` stands (idle when there is none).
 #[tauri::command]
-pub fn install_status() -> InstallStatus {
-    with_status(|s| s.clone())
+pub fn install_status(machine: String) -> InstallStatus {
+    with_status(&machine, |s| s.clone()).unwrap_or_else(InstallStatus::idle)
 }
 
-/// Stops an install that is running and removes the container it made. The
-/// downloaded Windows files in the install folder are kept for the next try.
+/// Every install of this run of the app: running, stopped with an error, or
+/// finished and not yet looked at. The machine picker lists the ones that are
+/// not saved machines yet.
 #[tauri::command]
-pub fn install_cancel() {
-    CANCEL.store(true, Ordering::SeqCst);
+pub fn install_list() -> Vec<InstallStatus> {
+    let mut all: Vec<InstallStatus> = with_installs(|all| all.values().map(|e| e.status.clone()).collect());
+    all.sort_by(|a, b| (a.name.to_lowercase(), &a.machine).cmp(&(b.name.to_lowercase(), &b.machine)));
+    all
+}
+
+/// Stops the install of the machine `machine` and removes the container it made.
+/// The downloaded Windows files in the install folder are kept for the next try.
+#[tauri::command]
+pub fn install_cancel(machine: String) {
+    with_installs(|all| {
+        if let Some(e) = all.get_mut(&machine) {
+            e.cancel = true;
+        }
+    });
 }
 
 /// Opens the browser view of the machine `machine` (its screen) in the desktop's
@@ -418,7 +493,7 @@ pub fn install_cancel() {
 /// else of the saved machine.
 #[tauri::command]
 pub fn open_browser_view(app: AppHandle, machine: String) -> Result<(), String> {
-    let installing_url = with_status(|s| if s.machine.as_deref() == Some(machine.as_str()) { s.browser_url.clone() } else { None });
+    let installing_url = with_status(&machine, |s| s.browser_url.clone()).flatten();
     let url = match installing_url {
         Some(url) => url,
         None => machine::browser_url(machine::load(&app, &machine)?.ok_or("There is no Windows machine yet")?.web_port),
@@ -439,12 +514,12 @@ pub fn open_browser_view(app: AppHandle, machine: String) -> Result<(), String> 
         })
 }
 
-/// Forgets a finished or failed install, so the setup page starts over.
+/// Forgets a finished or failed install of the machine `machine`. One that is running stays.
 #[tauri::command]
-pub fn install_reset() {
-    with_status(|s| {
-        if !s.running {
-            *s = InstallStatus::idle();
+pub fn install_reset(machine: String) {
+    with_installs(|all| {
+        if all.get(&machine).is_some_and(|e| !e.status.running) {
+            all.remove(&machine);
         }
     });
 }
@@ -453,7 +528,7 @@ pub fn install_reset() {
 /// exists as a folder or can be made, and it is empty or ours.
 #[tauri::command]
 pub fn check_install_dir(app: AppHandle, dir: String) -> Result<(), String> {
-    check_dir(&machine::list(&app)?, &dir)
+    check_dir(&known(&app)?, &dir)
 }
 
 fn check_dir(machines: &[MachineConfig], dir: &str) -> Result<(), String> {
@@ -621,16 +696,27 @@ mod tests {
         }
     }
 
+    fn step_of(machine: &str, id: &str) -> Step {
+        with_status(machine, |s| s.steps.iter().find(|st| st.id == id).cloned().unwrap()).unwrap()
+    }
+
     fn step(id: &str) -> Step {
-        with_status(|s| s.steps.iter().find(|st| st.id == id).cloned().unwrap())
+        step_of(machine::FIRST_ID, id)
+    }
+
+    /// Registers the install of the machine `id`, as `install_start` does.
+    fn register(id: &str) {
+        let config = MachineConfig { id: id.to_string(), ..MachineConfig::default_for("/x") };
+        with_installs(|all| {
+            all.insert(id.to_string(), Entry { status: InstallStatus::started(id, &config.name), config, cancel: false });
+        });
     }
 
     fn start_fresh() {
-        *STATUS.lock().unwrap() = Some(InstallStatus::started(machine::FIRST_ID));
-        CANCEL.store(false, Ordering::SeqCst);
+        register(machine::FIRST_ID);
     }
 
-    // The status is shared by the whole program, so the flow tests run one after another.
+    // The first machine's install is shared by the flow tests, so they run one after another.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     #[test]
@@ -715,11 +801,40 @@ mod tests {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let f = Fake::new("cancel", true);
         start_fresh();
-        CANCEL.store(true, Ordering::SeqCst);
+        install_cancel(machine::FIRST_ID.to_string());
         assert_eq!(run(&f, &plan(&f.dir.join("machine"))), Err("Cancelled".to_string()));
         assert!(f.calls().iter().all(|c| !c.starts_with("create ")));
-        CANCEL.store(false, Ordering::SeqCst);
         std::fs::remove_dir_all(&f.dir).unwrap();
+    }
+
+    #[test]
+    fn two_installs_keep_their_own_status_and_their_own_cancel() {
+        register("wam-one");
+        register("wam-two");
+        set_step("wam-one", "pull", StepState::Running, "first");
+        set_step("wam-two", "pull", StepState::Done, "second");
+        log_line("wam-two", "only the second prints this");
+        with_status("wam-one", |s| s.browser_url = Some("http://127.0.0.1:1/".into()));
+        install_cancel("wam-two".to_string());
+
+        let (one, two) = (install_status("wam-one".into()), install_status("wam-two".into()));
+        assert_eq!((one.steps[0].state, one.steps[0].detail.as_str()), (StepState::Running, "first"));
+        assert_eq!((two.steps[0].state, two.steps[0].detail.as_str()), (StepState::Done, "second"));
+        assert!(one.log.is_empty() && two.log.len() == 1);
+        assert!(one.browser_url.is_some() && two.browser_url.is_none());
+        assert!(!cancelled("wam-one") && cancelled("wam-two"));
+        assert!(installing("wam-one") && installing("wam-two") && !installing("wam-none"));
+
+        // One finishing leaves the other running; a finished one can be forgotten, a running one cannot.
+        finish("wam-one", Ok(()));
+        assert!(install_status("wam-one".into()).done && installing("wam-two"));
+        install_reset("wam-two".into());
+        assert!(installing("wam-two"));
+        install_reset("wam-one".into());
+        assert_eq!(install_status("wam-one".into()).machine, None);
+        let listed: Vec<Option<String>> = install_list().into_iter().map(|s| s.machine).collect();
+        assert!(listed.contains(&Some("wam-two".to_string())) && !listed.contains(&Some("wam-one".to_string())));
+        with_installs(|all| all.remove("wam-two"));
     }
 
     #[test]

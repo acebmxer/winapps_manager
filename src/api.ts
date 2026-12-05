@@ -85,6 +85,8 @@ export interface InstallStep {
 export interface InstallStatus {
   /** The id of the machine being installed (or that was, for a finished or failed install). */
   machine: string | null;
+  /** What the machine is called. */
+  name: string;
   running: boolean;
   done: boolean;
   error: string | null;
@@ -241,9 +243,10 @@ export const api = {
   containerEngines: () => invoke<InstalledEngine[]>("container_engines"),
   checkInstallDir: (dir: string) => invoke<void>("check_install_dir", { dir }),
   installStart: (config: MachineConfig, password: string, iso: string | null) => invoke<void>("install_start", { config, password, iso }),
-  installStatus: () => invoke<InstallStatus>("install_status"),
-  installCancel: () => invoke<void>("install_cancel"),
-  installReset: () => invoke<void>("install_reset"),
+  installStatus: (machine: string) => invoke<InstallStatus>("install_status", { machine }),
+  installs: () => invoke<InstallStatus[]>("install_list"),
+  installCancel: (machine: string) => invoke<void>("install_cancel", { machine }),
+  installReset: (machine: string) => invoke<void>("install_reset", { machine }),
   openBrowserView: (machine = picked) => invoke<void>("open_browser_view", { machine }),
   openDesktop: () => invoke<void>("open_desktop", { machine: picked }),
   machineInfo: (machine = picked) => invoke<MachineInfo>("machine_info", { machine }),

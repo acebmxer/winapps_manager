@@ -67,6 +67,10 @@ release is cut.
   WinApps. "Start with my session" starts the machine picked at the top. A
   machine made by an earlier beta is moved into its own folder the first time
   the app starts. Fixes #7.
+- A machine that is installing is in the picker from the start, with its own
+  install on the Machine page (progress, "Watch Windows in the browser",
+  cancel). Several machines can install at the same time without touching each
+  other or the machines that are ready. Fixes #12.
 - Settings → Machine: choose Podman or Docker to run the Windows machine. The
   Setup page shows which program will be used and links to this setting instead
   of asking. Only the programs found on this computer are offered, and the

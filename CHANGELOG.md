@@ -27,6 +27,11 @@ release is cut.
 
 ### Fixed
 
+- Apps open again when `RDP_FLAGS` in `winapps.conf` has `+span` (the usual
+  line for two screens). Remote Desktop refuses `+span` together with an app
+  window ("RemoteApplicationMode and SpanMonitors are incompatible", exit status
+  136), so it is now left out of app windows and kept for the whole Windows
+  desktop. Fixes #18.
 - Stopping Windows no longer shows "Stopped with an error" and "Windows stopped
   with code 143": that code is how Docker and Podman report a normal stop. The
   machine now shows "Stopped"; other exit codes (a crash, or a forced kill after

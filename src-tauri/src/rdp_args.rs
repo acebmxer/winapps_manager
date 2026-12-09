@@ -140,11 +140,16 @@ fn chosen(settings: &Settings, desktop: bool) -> Vec<String> {
 
 /// `text` (FreeRDP's arguments, one per line) with the settings' arguments
 /// added and the user's own `flags` (from winapps.conf, already checked)
-/// applied last.
+/// applied last. `span` is for the whole desktop only: FreeRDP refuses to
+/// connect an app window with it, so it is left out of an app's arguments.
 pub fn apply(text: &str, settings: &Settings, flags: &[String], desktop: bool) -> String {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     lines.extend(chosen(settings, desktop));
-    merge(lines, flags).join("\n") + "\n"
+    let mut lines = merge(lines, flags);
+    if !desktop {
+        lines.retain(|line| name_of(line) != "span");
+    }
+    lines.join("\n") + "\n"
 }
 
 #[cfg(test)]
@@ -224,6 +229,14 @@ mod tests {
         let s = with(|s| s.smartcard = true);
         assert_eq!(apply("/v:1\n", &s, &[], true), "/v:1\n/smartcard\n");
         assert_eq!(apply("/v:1\n", &s, &[], false), "/v:1\n/smartcard\n");
+    }
+
+    #[test]
+    fn span_is_never_sent_with_an_app_window() {
+        // winapps.conf's own sample puts +span in RDP_FLAGS; FreeRDP refuses it together with /app.
+        let flags = ["+span", "/monitors:1,0", "/sound"].map(String::from);
+        assert_eq!(apply("/v:1\n/app:x\n", &Settings::default(), &flags, false), "/v:1\n/app:x\n/monitors:1,0\n/sound\n");
+        assert_eq!(apply("/v:1\n", &Settings::default(), &flags, true), "/v:1\n+span\n/monitors:1,0\n/sound\n");
     }
 
     #[test]

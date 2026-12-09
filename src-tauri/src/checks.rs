@@ -17,7 +17,7 @@ const MIN_THREADS: usize = 2;
 /// FreeRDP programs, best first. The "3" names are what distros that ship
 /// FreeRDP 2 and 3 side by side call the new one.
 const FREERDP: [&str; 6] = ["xfreerdp3", "xfreerdp", "sdl-freerdp3", "sdl-freerdp", "wlfreerdp3", "wlfreerdp"];
-const FREERDP_FLATPAK: &str = "com.freerdp.FreeRDP";
+pub(crate) const FREERDP_FLATPAK: &str = "com.freerdp.FreeRDP";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]

@@ -457,7 +457,16 @@ pub async fn machine_status(app: AppHandle, machine: String) -> MachineStatus {
 
 /// Runs one container action off the window's thread and notes how it went in the log.
 async fn logged(app: AppHandle, id: String, verb: &'static str) -> Result<(), String> {
-    let name = machine::load(&app, &id).ok().flatten().map_or_else(|| id.clone(), |cfg| cfg.name);
+    let saved = machine::load(&app, &id).ok().flatten();
+    let name = saved.as_ref().map_or_else(|| id.clone(), |cfg| cfg.name.clone());
+    // Windows may have been made again since the last time: Remote Desktop must not
+    // find a certificate saved for another one on this port (see `forget_certificate`).
+    // Only when Windows starts, never when an app is opened.
+    if let (Some(cfg), "start" | "restart") = (&saved, verb) {
+        if let Err(e) = crate::live::forget_certificate(cfg.rdp_port) {
+            crate::applog::record(&app, &format!("Machine {name}: {e}"));
+        }
+    }
     let result = background({
         let (app, id) = (app.clone(), id.clone());
         move || act(&Engine::for_machine(&app, &id), verb)
@@ -515,8 +524,8 @@ fn take_away(engine: &Engine, saved: Option<&MachineConfig>, delete_data: bool) 
 }
 
 /// Removes the machine `id`: its container, its saved settings, its password
-/// (in the keyring, or in the file kept for it) and the list of apps read from
-/// Windows. With `delete_data` the Windows disk and setup files in the install
+/// (in the keyring, or in the file kept for it), the certificate Remote Desktop
+/// saved for it and the list of apps read from Windows. With `delete_data` the Windows disk and setup files in the install
 /// folder go too; without it they stay, and a new machine set up in the same
 /// folder starts from them. The other machines, `winapps.conf`, the favourites
 /// and custom apps, and the shared folder are never touched.
@@ -531,6 +540,8 @@ pub async fn machine_remove(app: AppHandle, machine: String, delete_data: bool) 
             if saved.keyring {
                 crate::secret::forget(&saved.keyring_account())?;
             }
+            // The certificate Remote Desktop saved for it must not stay for the next machine on this port.
+            crate::live::forget_certificate(saved.rdp_port)?;
             // Its folder holds the settings, the list of apps and the password file.
             machine::forget(&app, &saved.id)
         }

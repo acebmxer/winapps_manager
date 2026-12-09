@@ -27,6 +27,12 @@ release is cut.
 
 ### Fixed
 
+- Apps no longer open as nothing (no window, no error) when a new Windows
+  machine uses a port an earlier one had. Remote Desktop kept the earlier
+  machine's certificate, found a different one and waited for an answer that
+  cannot be given from an app. The certificate saved for a machine's own
+  address and port is now deleted when the machine is removed and when Windows
+  is started from the app; opening an app never touches it. Fixes #19.
 - Apps open again when `RDP_FLAGS` in `winapps.conf` has `+span` (the usual
   line for two screens). Remote Desktop refuses `+span` together with an app
   window ("RemoteApplicationMode and SpanMonitors are incompatible", exit status

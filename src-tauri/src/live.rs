@@ -3,6 +3,7 @@
 //! desktop (Remote Desktop) or its browser view.
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
@@ -133,6 +134,39 @@ pub(crate) fn connection_arguments(cfg: &MachineConfig, password: &str) -> Resul
     ])
 }
 
+/// The folders where FreeRDP keeps the certificates it has trusted, one file per
+/// `<address>_<port>.pem`: its own (`$XDG_CONFIG_HOME/freerdp/server`, else
+/// `~/.config/freerdp/server`) and the Flatpak one's.
+fn certificate_dirs(config_home: Option<PathBuf>, home: Option<PathBuf>) -> Vec<PathBuf> {
+    let config = config_home.filter(|d| d.is_absolute()).or_else(|| home.as_ref().map(|h| h.join(".config")));
+    let flatpak = home.map(|h| h.join(".var/app").join(checks::FREERDP_FLATPAK).join("config"));
+    config.into_iter().chain(flatpak).map(|d| d.join("freerdp/server")).collect()
+}
+
+/// Deletes the certificate FreeRDP saved for the machine on `port` of this
+/// computer, so the next connection trusts whatever Windows has now. `/cert:tofu`
+/// asks before accepting a different certificate, and a window started by this
+/// app has no terminal to ask in: it would wait for ever, showing nothing. A new
+/// Windows on a port an earlier machine used has a different certificate. Only
+/// the one file of this machine's own address and port is deleted.
+fn forget_certificate_in(dirs: &[PathBuf], port: u16) -> Result<(), String> {
+    for dir in dirs {
+        let file = dir.join(format!("127.0.0.1_{port}.pem"));
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Could not delete the saved certificate of Windows ({}): {e}", file.display())),
+        }
+    }
+    Ok(())
+}
+
+/// `forget_certificate_in` for FreeRDP's folders on this computer.
+pub(crate) fn forget_certificate(port: u16) -> Result<(), String> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    forget_certificate_in(&certificate_dirs(var("XDG_CONFIG_HOME"), var("HOME")), port)
+}
+
 /// What FreeRDP is given for the whole desktop: one argument per line.
 fn desktop_arguments(cfg: &MachineConfig, password: &str) -> Result<String, String> {
     let mut lines = connection_arguments(cfg, password)?;
@@ -253,6 +287,37 @@ mod tests {
 
     fn cfg() -> MachineConfig {
         MachineConfig { username: "nick".into(), rdp_port: 47400, ..MachineConfig::default_for("/x") }
+    }
+
+    #[test]
+    fn only_the_certificate_of_this_machines_own_address_and_port_is_forgotten() {
+        let root = std::env::temp_dir().join(format!("wam-cert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("freerdp/server");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["127.0.0.1_47400.pem", "127.0.0.1_47403.pem", "127.0.0.1_3389.pem", "10.0.0.5_47400.pem"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        forget_certificate_in(&[dir.clone(), root.join("not-there")], 47400).unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["10.0.0.5_47400.pem", "127.0.0.1_3389.pem", "127.0.0.1_47403.pem"]);
+        // A second time, with the file already gone, is not an error.
+        forget_certificate_in(&[dir], 47400).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_certificates_are_looked_for_where_freerdp_keeps_them() {
+        let home = || Some(PathBuf::from("/home/u"));
+        assert_eq!(
+            certificate_dirs(None, home()),
+            [PathBuf::from("/home/u/.config/freerdp/server"), PathBuf::from("/home/u/.var/app/com.freerdp.FreeRDP/config/freerdp/server")]
+        );
+        assert_eq!(certificate_dirs(Some(PathBuf::from("/cfg")), home())[0], PathBuf::from("/cfg/freerdp/server"));
+        // A relative XDG_CONFIG_HOME is ignored, as the rest of the app does.
+        assert_eq!(certificate_dirs(Some(PathBuf::from("cfg")), home())[0], PathBuf::from("/home/u/.config/freerdp/server"));
+        assert!(certificate_dirs(None, None).is_empty());
     }
 
     #[test]

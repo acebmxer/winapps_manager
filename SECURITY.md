@@ -31,5 +31,5 @@ FreeRDP command lines the app builds; the update check, download and
 signature verification; anything that lets another program or user on the
 machine run commands through the app.
 
-Out of scope: problems in Podman, FreeRDP, the Windows image or Windows itself,
+Out of scope: problems in Podman, Docker, FreeRDP, the Windows image or Windows itself,
 and anything requiring an attacker to already have your password or root.

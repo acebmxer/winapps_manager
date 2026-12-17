@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>WinApps-Manager</title>
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+          <use href="#logo" />
+        </svg>
+        WinApps-Manager
+      </div>
+      <nav class="tabs" role="tablist" aria-label="Pages">
+        <button type="button" role="tab" id="tab-apps" aria-controls="apps" aria-selected="true">Apps</button>
+        <button type="button" role="tab" id="tab-machine" aria-controls="machine" aria-selected="false" tabindex="-1">Machine</button>
+        <button type="button" role="tab" id="tab-devices" aria-controls="devices" aria-selected="false" tabindex="-1">Devices</button>
+        <button type="button" role="tab" id="tab-settings" aria-controls="settings" aria-selected="false" tabindex="-1">Settings</button>
+        <button type="button" role="tab" id="tab-setup" aria-controls="setup" aria-selected="false" tabindex="-1">Setup</button>
+        <button type="button" role="tab" id="tab-logs" aria-controls="logs" aria-selected="false" tabindex="-1">Logs</button>
+      </nav>
+      <span class="spacer"></span>
+      <select id="machine-picker" class="picker" aria-label="Windows machine" title="The Windows machine the pages work with" hidden></select>
+      <div id="readout" class="readout" hidden>
+        <span>CPU <b id="readout-cpu"></b></span>
+        <span>RAM <b id="readout-ram"></b></span>
+      </div>
+      <div id="state" class="chip" role="status"><span class="dot off"></span><span id="state-text">Not set up</span></div>
+      <button id="power" type="button" class="power" aria-label="Start the Windows machine" title="There is no Windows machine yet" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8" /><path d="M6.3 6.8a8 8 0 1 0 11.4 0" /></svg>
+      </button>
+    </header>
+
+    <main>
+      <section class="page" id="apps" role="tabpanel" aria-labelledby="tab-apps">
+        <div id="apps-empty" class="empty">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>
+          <h1 id="apps-empty-title">No Windows apps yet</h1>
+          <p id="apps-empty-text">Once Windows is set up, its apps are listed here and open in their own windows.</p>
+          <div class="actions">
+            <button id="apps-empty-action" type="button" class="btn primary" hidden></button>
+            <button id="apps-empty-add" type="button" class="btn" hidden>Add an app</button>
+          </div>
+        </div>
+        <div id="apps-view" hidden>
+          <div class="searchrow">
+            <input id="apps-search" class="search" type="search" placeholder="Search your Windows apps…" aria-label="Search your Windows apps" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="apps-content" />
+            <button id="apps-mode" type="button" class="btn">List</button>
+            <button id="apps-add" type="button" class="btn" title="Add a program that is in Windows to this list">Add an app</button>
+            <button id="apps-refresh" type="button" class="btn">Refresh</button>
+          </div>
+          <div class="chips-row">
+            <div id="apps-chips" class="chips" role="group" aria-label="Show apps from"></div>
+            <span class="spacer"></span>
+            <label class="sortbox">Sort
+              <select id="apps-sort" aria-label="Sort the apps">
+                <option value="usage">Most used</option>
+                <option value="name">Name</option>
+              </select>
+            </label>
+          </div>
+          <div id="apps-problem" class="problem-bar" role="alert" hidden>
+            <span id="apps-problem-text" class="grow"></span>
+            <button id="apps-problem-action" type="button" class="btn" hidden></button>
+            <button id="apps-problem-close" type="button" class="btn quiet" aria-label="Dismiss">✕</button>
+          </div>
+          <p id="apps-note" class="muted note" role="status"></p>
+          <div id="apps-content"></div>
+          <p class="hint">Enter opens the highlighted app · right-click for more · ★ pins an app to Favourites</p>
+        </div>
+        <div id="apps-menu" class="menu" role="menu" hidden></div>
+        <dialog id="app-form" aria-label="Custom app"></dialog>
+        <dialog id="app-confirm" aria-label="Remove a custom app"></dialog>
+      </section>
+
+      <section class="page" id="machine" role="tabpanel" aria-labelledby="tab-machine" hidden>
+        <div id="machine-empty" class="empty">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></svg>
+          <h1 id="machine-empty-title">No Windows machine yet</h1>
+          <p id="machine-empty-text">Once Windows is set up, you start, stop and watch it from here.</p>
+        </div>
+        <div id="machine-installing" hidden></div>
+        <div id="machine-view" class="wide" hidden>
+          <div class="card banner">
+            <span id="machine-dot" class="dot off big"></span>
+            <div class="grow">
+              <h1 id="machine-title">Stopped</h1>
+              <p id="machine-sub" class="muted"></p>
+            </div>
+            <div class="actions">
+              <button id="machine-start" type="button" class="btn primary">Start</button>
+              <button id="machine-stop" type="button" class="btn">Stop</button>
+              <button id="machine-restart" type="button" class="btn">Restart</button>
+              <button id="machine-pause" type="button" class="btn">Pause</button>
+            </div>
+          </div>
+          <div class="actions viewers">
+            <button id="machine-desktop" type="button" class="btn">Open the Windows desktop</button>
+            <button id="machine-browser" type="button" class="btn">Watch in the browser</button>
+          </div>
+          <p id="machine-error" class="error" role="alert" hidden></p>
+          <h2>Now</h2>
+          <div id="machine-now" class="card rows"></div>
+          <h2>The last few minutes</h2>
+          <div id="machine-charts" class="charts"></div>
+          <h2>What happened</h2>
+          <div id="machine-events" class="card events"></div>
+          <h2>Details</h2>
+          <div id="machine-details" class="card rows"></div>
+        </div>
+      </section>
+
+      <section class="page" id="devices" role="tabpanel" aria-labelledby="tab-devices" hidden>
+        <div id="devices-empty" class="empty">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13" /><path d="M9 6l3-3 3 3" /><path d="M7 10v3l5 3 5-3v-3" /><circle cx="12" cy="19" r="2" /></svg>
+          <h1>No Windows machine yet</h1>
+          <p>Once Windows is set up, you pass USB devices, a shared folder and smart cards to it from here.</p>
+        </div>
+        <div id="devices-view" class="wide" hidden>
+          <h1>Devices</h1>
+          <h2>Shared folder</h2>
+          <div id="devices-share" class="card rows"></div>
+          <h2>Smart card</h2>
+          <div class="card rows">
+            <div class="row">
+              <div class="label">
+                <label for="smartcard">Pass smart cards through</label>
+                <span>Lets Windows apps use a smart card reader on this computer. Used the next time an app or the desktop is opened</span>
+                <span id="smartcard-note" class="block"></span>
+              </div>
+              <input id="smartcard" type="checkbox" class="switch" role="switch" data-setting="smartcard" />
+            </div>
+          </div>
+          <h2>USB devices</h2>
+          <div id="devices-usb" class="card rows"></div>
+        </div>
+      </section>
+
+      <section class="page" id="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+        <div class="settings">
+          <div class="cats">
+            <input id="settings-search" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off" spellcheck="false" />
+            <nav id="settings-cats" aria-label="Setting groups">
+              <button type="button" class="cat" data-cat="appearance" aria-current="true">Appearance</button>
+              <button type="button" class="cat" data-cat="machine">Machine</button>
+              <button type="button" class="cat" data-cat="display">Display</button>
+              <button type="button" class="cat adv" data-cat="remote">Remote Desktop</button>
+              <button type="button" class="cat" data-cat="winapps">WinApps</button>
+              <button type="button" class="cat" data-cat="advanced">Advanced</button>
+              <button type="button" class="cat" data-cat="maintenance">Maintenance</button>
+              <button type="button" class="cat" data-cat="about">About</button>
+            </nav>
+          </div>
+          <div id="settings-groups" class="groups">
+            <div class="group" data-cat="appearance">
+              <h2>Appearance</h2>
+              <div class="card rows">
+                <div class="row">
+                  <div class="label">
+                    <label for="theme">Theme</label>
+                    <span>System follows your desktop's light or dark setting</span>
+                  </div>
+                  <select id="theme">
+                    <option value="system">System</option>
+                    <option value="light">Light</option>
+                    <option value="dark">Dark</option>
+                  </select>
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="reduce-motion">Disable animations</label>
+                    <span>Draws this app's pages without movement</span>
+                  </div>
+                  <input id="reduce-motion" type="checkbox" class="switch" role="switch" data-setting="reduce_motion" />
+                </div>
+              </div>
+            </div>
+            <div class="group" data-cat="machine">
+              <h2>Machine</h2>
+              <div id="machine-settings" class="card rows"></div>
+            </div>
+            <div class="group" data-cat="display">
+              <h2>Display</h2>
+              <div class="card rows">
+                <div class="row">
+                  <div class="label">
+                    <label for="app-scale">Application scaling</label>
+                    <span>How large app windows are drawn. 100% is normal size; raise it on a screen with very small text. Used the next time an app is opened. Kept in winapps.conf as RDP_SCALE</span>
+                  </div>
+                  <select id="app-scale"></select>
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="display-scale">Display scaling</label>
+                    <span>How large Windows draws its whole desktop, when you open it from the Machine page. Used the next time it is opened</span>
+                  </div>
+                  <select id="display-scale" data-setting="display_scale" data-type="number">
+                    <option value="100">100%</option>
+                    <option value="140">140%</option>
+                    <option value="180">180%</option>
+                  </select>
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="multi-monitor">Multiple monitors</label>
+                    <span>For the whole Windows desktop: use one screen, each of your screens as one, or one window across all of them</span>
+                  </div>
+                  <select id="multi-monitor" data-setting="multi_monitor">
+                    <option value="none">One monitor</option>
+                    <option value="multi">Several monitors</option>
+                    <option value="span">Span all monitors</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="group adv" data-cat="remote">
+              <h2>Remote Desktop</h2>
+              <div class="card rows">
+                <div class="row">
+                  <div class="label">
+                    <label for="freerdp-args">FreeRDP arguments</label>
+                    <span>For every window. One per line, added to the ones the app sends. A line with the name of one the app sends, such as /sound:rate:44100, replaces it. The connection itself (/v, /u, /p, /app) cannot be changed, and an argument cannot contain a space. Kept in winapps.conf as RDP_FLAGS, so the command-line WinApps uses them too. Used the next time a window is opened</span>
+                    <textarea id="freerdp-args" data-conf="RDP_FLAGS" rows="4" spellcheck="false" autocomplete="off" placeholder="/sound:rate:44100"></textarea>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="freerdp-args-desktop">FreeRDP arguments for the whole desktop</label>
+                    <span>Only when Windows is opened from the Machine page, after the ones above. Kept in winapps.conf as RDP_FLAGS_WINDOWS (newer versions of the command-line WinApps use it for "winapps windows")</span>
+                    <textarea id="freerdp-args-desktop" data-conf="RDP_FLAGS_WINDOWS" rows="2" spellcheck="false" autocomplete="off" placeholder="+span"></textarea>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="freerdp-args-apps">FreeRDP arguments for apps</label>
+                    <span>Only when an app is opened, after the ones for every window. Kept in winapps.conf as RDP_FLAGS_NON_WINDOWS</span>
+                    <textarea id="freerdp-args-apps" data-conf="RDP_FLAGS_NON_WINDOWS" rows="2" spellcheck="false" autocomplete="off" placeholder="/network:lan"></textarea>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="rdp-monitoring">Watch for Remote Desktop sessions</label>
+                    <span>Every few seconds the Machine page asks Windows whether someone is signed in through a window on this computer</span>
+                  </div>
+                  <input id="rdp-monitoring" type="checkbox" class="switch" role="switch" data-setting="rdp_monitoring" />
+                </div>
+              </div>
+            </div>
+            <div class="group" data-cat="winapps">
+              <h2>WinApps</h2>
+              <div id="winapps-rows" class="card rows"></div>
+            </div>
+            <div class="group" data-cat="advanced">
+              <h2>Advanced</h2>
+              <div class="card rows">
+                <div class="row">
+                  <div class="label">
+                    <label for="advanced">Show advanced settings</label>
+                    <span>Shows the Remote Desktop settings, which most people never need</span>
+                  </div>
+                  <input id="advanced" type="checkbox" class="switch" role="switch" data-setting="advanced" />
+                </div>
+                <div class="row">
+                  <div class="label">
+                    <label for="experimental">Experimental features</label>
+                    <span>Turns on features that are new and less proven: passing USB devices to Windows (Devices page)</span>
+                  </div>
+                  <input id="experimental" type="checkbox" class="switch" role="switch" data-setting="experimental" />
+                </div>
+              </div>
+            </div>
+            <div class="group" data-cat="maintenance">
+              <h2>Maintenance</h2>
+              <div id="maintenance-rows" class="card rows"></div>
+            </div>
+            <div class="group" data-cat="about">
+              <h2>About</h2>
+              <div id="about-rows" class="card rows">
+                <div class="row fixed">
+                  <div class="label">
+                    <label for="check-updates">Look for updates when the app starts</label>
+                    <span>Asks GitHub whether a newer version of this app exists. Nothing is downloaded until you ask</span>
+                  </div>
+                  <input id="check-updates" type="checkbox" class="switch" role="switch" data-setting="check_updates" />
+                </div>
+                <div class="row fixed">
+                  <div class="label">
+                    <label for="beta-updates">Include beta versions</label>
+                    <span>Also offers test builds from the dev branch, which may have bugs. Turn it off to get final releases only; a beta you already have stays until a newer final release comes out</span>
+                  </div>
+                  <input id="beta-updates" type="checkbox" class="switch" role="switch" data-setting="beta_updates" />
+                </div>
+              </div>
+            </div>
+            <p id="settings-none" class="muted" hidden>No settings match your search.</p>
+            <p id="settings-error" class="error" role="alert" hidden></p>
+          </div>
+        </div>
+        <dialog id="remove-dialog" aria-label="Remove the Windows machine"></dialog>
+        <dialog id="update-dialog" aria-label="Update WinApps-Manager"></dialog>
+      </section>
+
+      <section class="page" id="setup" role="tabpanel" aria-labelledby="tab-setup" hidden>
+        <div id="setup-view"></div>
+      </section>
+
+      <section class="page" id="logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
+        <div class="wide">
+          <h1>Logs</h1>
+          <div class="bar">
+            <div class="seg" role="group" aria-label="Which log">
+              <button id="log-app" type="button" class="btn" aria-pressed="true">This app</button>
+              <button id="log-machine" type="button" class="btn" aria-pressed="false">Windows machine</button>
+            </div>
+            <span class="grow"></span>
+            <button id="log-refresh" type="button" class="btn">Refresh</button>
+            <button id="log-copy" type="button" class="btn">Copy</button>
+          </div>
+          <p id="log-note" class="muted"></p>
+          <pre id="log-text" class="log tall" tabindex="0" aria-label="Log text"></pre>
+        </div>
+      </section>
+    </main>
+
+    <!-- Opens over any page: the WinApps service can be found out of date on the Machine page, the Apps page, anywhere. -->
+    <dialog id="guest-dialog" aria-label="Update the WinApps service"></dialog>
+
+    <!-- The app icon (src-tauri/icons/icon.svg), drawn once and reused. -->
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs>
+        <linearGradient id="logo-bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#3daee9" />
+          <stop offset="1" stop-color="#2e6fd0" />
+        </linearGradient>
+        <symbol id="logo" viewBox="0 0 64 64">
+          <rect width="64" height="64" rx="15" fill="url(#logo-bg)" />
+          <rect x="12" y="15" width="40" height="34" rx="5" fill="none" stroke="#fff" stroke-width="4" />
+          <path d="M12 24h40" stroke="#fff" stroke-width="4" />
+          <path d="M27 41l10-10M29 31h8v8" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+        </symbol>
+      </defs>
+    </svg>
+  </body>
+</html>

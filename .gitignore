@@ -2,6 +2,7 @@ node_modules/
 dist/
 target/
 src-tauri/target/
+guest-service/dist/
 *.AppImage
 *.deb
 *.rpm

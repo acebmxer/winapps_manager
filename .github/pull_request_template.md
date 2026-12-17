@@ -17,7 +17,7 @@
 Tick only what you actually did.
 
 - [ ] This pull request targets the `dev` branch (not `main`)
-- [ ] `npm run build` passes
+- [ ] `npm run build` and `npm test` pass
 - [ ] `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` pass (in `src-tauri/`)
 - [ ] `CHANGELOG.md` has an entry under `## [Unreleased]` (skip for CI, templates and other repo plumbing)
 - [ ] `README.md` / `docs/` updated if behaviour changed

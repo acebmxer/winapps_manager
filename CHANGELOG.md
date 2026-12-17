@@ -10,6 +10,15 @@ release is cut.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
+**First stable release: set up a Windows machine, open its apps in their own
+windows on Linux, and manage it from one app.**
+
+Coming from a beta: no settings change. With "Include beta versions" on or off,
+Settings → About → "Check for updates" offers this release, which counts as
+newer than every beta of 0.1.0.
+
 ### Changed
 
 - The list of setting groups and the search box on the Settings page stay in

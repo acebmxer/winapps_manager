@@ -20,6 +20,10 @@ jobs:
     permissions:
       contents: read
       security-events: write
+    # Leaves the Rust test modules out of the scan: their made-up passwords are
+    # otherwise reported as critical "hard-coded" ones.
+    env:
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test"
     strategy:
       fail-fast: false
       matrix:
